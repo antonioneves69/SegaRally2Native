@@ -413,3 +413,17 @@ int sr2_select_band_centre(int place) {
     place = std::clamp(place, 0, PLACES - 1);
     return (BAND_LO[place] + BAND_HI[place]) / 2;
 }
+
+// ---- The arcade's timer features ----------------------------------------------
+// Once the board had run 100 games (0x4B21C0, in the backup RAM the port now
+// keeps) 0x4BE60 set "Timer Start" (bit 0x40 of 0x4A9D18) and dated it
+// (0x1D13DC); 30 days later the hidden "Use Command" (0x4BCF0: the hidden cars,
+// VIEW CHANGE + HAND BRAKE on SELECT CAR) and the "Mini Game" (0x4BDA8) came,
+// 120 days later the "Disp Command" (0x4BC38). The hidden cars stand in
+// SELECT CAR from the first game here, and the arcade's own hidden view
+// would slide its camera away from them, so the timer never starts: the
+// count it waits for is never reached (the RTC follows the PC's clock and
+// would open the 30 and 120 days at once)
+int32_t sr2_timer_games() {
+    return INT32_MAX;
+}

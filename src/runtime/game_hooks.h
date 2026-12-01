@@ -42,3 +42,7 @@ int sr2_select_places();
 int sr2_select_car_at(int place);
 int sr2_select_place_of(int car);
 int sr2_select_band_centre(int place);
+
+// The arcade's timer features (game_hooks.cpp): the count of games its timer
+// waits for, never reached
+int32_t sr2_timer_games();

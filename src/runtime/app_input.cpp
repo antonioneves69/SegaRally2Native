@@ -186,8 +186,18 @@ bool poll_gamepads(HWND hwnd) {
             pause = true;
         }
     };
+    // The game turns the car up to 80 either side of the centre (0x00002D5C
+    // clamps the steering at 0x30-0xD0, and 0x00039AC8 scales it to 1 at 80):
+    // the wheel's whole rotation goes to that, so the full lock comes at the
+    // end of WHEEL ROTATION and not at 63 % of it (issue #141 on the launcher).
+    // SR2_WHEEL_FULL_ADC=1 keeps the old 0-255 for comparing
+    static const float wheel_lock = [] {
+        const char* e = getenv("SR2_WHEEL_FULL_ADC");
+        return e && *e == '1' ? 127.0f : 80.0f;
+    }();
     if (const WheelState& w = wheel_state(); w.connected) {
-        if (std::fabs(w.steer) >= std::fabs(keyboard_steer())) in.steer = adc(128.0f + 127.0f * w.steer);
+        if (std::fabs(w.steer) * wheel_lock >= std::fabs(keyboard_steer()) * 127.0f)
+            in.steer = adc(128.0f + wheel_lock * w.steer);
         in.accel = std::max(int(in.accel), adc(255.0f * w.gas));
         in.brake = std::max(int(in.brake), adc(255.0f * w.brake));
         if (w.gear >= 0) in.gear = w.gear;   // H shifter: where the stick is (0 = neutral)

@@ -1,0 +1,531 @@
+// ENHANCED force feedback (ffb_model.h).
+//
+// The game's RAM (docs/game_ram.md; the same car object as pad_rumble.cpp
+// and the telemetry):
+//   [0x2242B0]  the player's car object
+//      +0x00 float x3  position, metres (y up)
+//      +0x0C float x3  velocity, metres per game frame (y stays 0)
+//      +0x18 s16 x3    pitch, yaw (minus the heading), roll; 65536 = 360 deg
+//      +0x46 u16       the ground under each wheel, a nibble a wheel (0, 1 the front)
+//      +0x48 u32       track section
+//      +0x64 float x4  wheel speeds, metres per game frame
+//   0x22F394  1 while the car is in the air
+//
+// The steering. The car is seen as a bicycle: its body slip angle (beta,
+// where it goes against where it points), its yaw rate r, and the front axle
+// a = 1.25 m ahead of the centre. The front axle goes in the direction
+// beta + a r / v; the front wheels point at the steering angle, delta (the
+// wheel's -1..1 times LOCK). The difference is the front slip angle, alpha,
+// and the tyres' aligning torque turns the wheel to close it: it grows with
+// alpha up to the tyre's peak (about 6 degrees on asphalt, more on gravel and
+// snow), then falls away as the pneumatic trail goes (the wheel goes light at
+// the limit), down to a part that remains, so in a big slide the wheel still
+// turns itself into the counter-steer. The weight of the bend (the lateral G
+// of the path) stiffens that pull, also lightened past the peak: the wheel
+// rests where the front wheels point down their path, and turning it away
+// from there is heavier the harder the car corners.
+//
+// The game's axes (measured in a scripted headless race, SR2_FFB_LOG): the
+// car's forward is (sin h, cos h) in (x, z), h the heading (minus the yaw
+// word): the velocity's direction matched the heading on every straight
+// with x that way round, never with it mirrored. Steering right turns h up
+// (+0.49 of the wheel: +1.2..2.0 rad/s), with the path bending right (+G).
+// So angles in h's sense are already in the steering's: + is right.
+// SR2_FFB_LOG prints the parts every frame of a race.
+#include "ffb_model.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+#include "game_ram.h"
+#include "inputs.h"
+#include "ppc_rt.h"
+
+namespace {
+
+constexpr float HZ = 60.0f;   // the game's frames a second (its m/frame)
+constexpr float G = 9.81f;
+constexpr float PI = 3.14159265f;
+constexpr float LOCK = 0.40f;     // the front wheels' angle at full lock, rad (about 23 degrees)
+constexpr float A_FRONT = 1.25f;  // centre of the car to the front axle, m
+// Which nibble of the ground word is the left wheel: 0 and 2 (+1) or 1 and 3 (-1).
+// A reading of the code, not checked in a race
+constexpr int LEFT_EVEN = 1;
+
+float wrap(float a) {
+    while (a > PI) a -= 2 * PI;
+    while (a < -PI) a += 2 * PI;
+    return a;
+}
+float smooth(float lo, float hi, float x) {
+    float t = std::clamp((x - lo) / (hi - lo), 0.0f, 1.0f);
+    return t * t * (3 - 2 * t);
+}
+float sgn(float x) { return x < 0 ? -1.0f : 1.0f; }
+
+// The ground under each wheel (car +0x46, a nibble a wheel), with the game's own two tables
+// for it, read from the ROM: the grip it gives the tyres (0x135504) and the noise it puts
+// into the arcade wheel's force (0x1354CC). Seen in races (SR2_FFB_LOG): Mountain 0 (54%),
+// 2 and 3; Desert 2 (54%) and 6 (31%); Snowy C and D (64%), A and B (35%)
+struct Ground {
+    float mu;      // the game's grip
+    float noise;   // the game's wheel noise
+};
+const Ground GROUND[16] = {
+    {1.0f, 500},   {0.9f, 500},     // 0, 1 asphalt
+    {0.7f, 10000}, {0.7f, 10000},   // 2, 3 gravel, dirt
+    {0.8f, 80},    {0.8f, 80},      // 4, 5 smooth
+    {0.6f, 12000}, {0.6f, 12000},   // 6, 7 the roughest (Desert's sand and ruts)
+    {1.0f, 400},   {1.0f, 400},     // 8, 9 hard (concrete, the bridge's planks)
+    {0.3f, 2000},  {0.5f, 2000},    // A, B ice, snow
+    // C, D: Snowy's dirt and gravel (the game's noise 3000; given gravel's, as they should
+    // feel like the Desert's gravel)
+    {0.8f, 10000}, {0.7f, 10000},
+    {1.0f, 500},   {1.0f, 500}};    // (not in the tables)
+// From them: how rough (0..1; the noise's square root, so asphalt is a fifth of gravel),
+// where the tyre's pull peaks (later on slippery ground: it feels floaty), and the drag
+float rough(const Ground& g) { return std::sqrt(g.noise / 12000.0f); }
+// Snow and ice (A, B): lighter and duller (no sharp vibration, a soft wander)
+bool snow(int type) { return type == 10 || type == 11; }
+float peak_of(const Ground& g) { return 0.08f + 0.14f * (1.0f - g.mu); }
+
+}  // namespace
+
+FfbOut FfbModel::step(const FfbCar& car, const FfbTuning& t) {
+    FfbOut out;
+    parts = Parts{};
+    const float speed = std::sqrt(car.vx * car.vx + car.vz * car.vz);
+    parts.speed = speed;
+    if (!have_) {
+        have_ = true;
+        heading_ = car.heading, y_ = car.y, pitch_ = car.pitch, roll_ = car.roll;
+        path_ = std::atan2(car.vx, car.vz);
+        for (int i = 0; i < 8; i++) hvx_[i] = car.vx, hvz_[i] = car.vz;
+        load_ = car.in_air ? 0.0f : 1.0f;
+        return out;
+    }
+    frames_++;
+
+    // Rates, rad/s, smoothed (the game's velocity jitters from frame to frame)
+    const float yaw_raw = wrap(car.heading - heading_) * HZ;
+    yaw_rate_ += 0.5f * (yaw_raw - yaw_rate_);
+    const float path = std::atan2(car.vx, car.vz);   // the direction the car goes
+    if (speed > 2.0f) path_rate_ += 0.3f * (std::clamp(wrap(path - path_) * HZ, -6.0f, 6.0f) - path_rate_);
+    else path_rate_ = 0;
+
+    const float vy = (car.y - y_) * HZ;
+    const float pitch_rate = wrap(car.pitch - pitch_) * HZ, roll_rate = wrap(car.roll - roll_) * HZ;
+    const float jolt_v = frames_ >= 2 ? vy - vy_ : 0.0f;               // m/s per frame
+    const float jolt_roll = frames_ >= 2 ? roll_rate - roll_rate_ : 0.0f;   // rad/s per frame
+    const float jolt_pitch = frames_ >= 2 ? pitch_rate - pitch_rate_ : 0.0f;
+    heading_ = car.heading, path_ = path, y_ = car.y, vy_ = vy;
+    pitch_ = car.pitch, roll_ = car.roll, pitch_rate_ = pitch_rate, roll_rate_ = roll_rate;
+
+    seed_ = seed_ * 1664525u + 1013904223u;
+    const float rnd = float(seed_ >> 8) / float(1 << 24) * 2.0f - 1.0f;   // -1..1
+    const float road = 2.0f * t.road;   // (ROAD FEEL's 50% as the parts are written)
+    const float pace = std::min(1.0f, speed / 20.0f);
+
+    // The ground under each wheel
+    const Ground* gw[4];
+    for (int w = 0; w < 4; w++) gw[w] = &GROUND[(car.ground >> (4 * w)) & 15];
+    int snowy = 0;
+    for (int w = 0; w < 4; w++) snowy += snow((car.ground >> (4 * w)) & 15);
+    const float snow_part = float(snowy) / 4.0f;
+    const float mu = 0.5f * (gw[0]->mu + gw[1]->mu) * (1.0f - 0.35f * snow_part);
+    const float peak = 0.5f * (peak_of(*gw[0]) + peak_of(*gw[1]));
+
+    // The front wheels' load: gone in the air, back over a few frames on landing
+    if (car.in_air) load_ *= 0.6f;
+    else load_ += 0.15f * (1.0f - load_);
+
+    // The front wheels against the car's speed: locked (braking), spinning
+    const float front = 0.5f * (std::fabs(car.wheel[0]) + std::fabs(car.wheel[1]));
+    float fastest = 0;
+    for (float w : car.wheel) fastest = std::max(fastest, std::fabs(w));
+    const float lock = speed > 5.0f && !car.in_air ? std::clamp((0.85f - front / speed) / 0.5f, 0.0f, 1.0f) : 0.0f;
+    const float spin = !car.in_air && car.gas > 0.3f ? std::clamp((fastest - speed - 2.0f) / 10.0f, 0.0f, 1.0f) : 0.0f;
+    parts.lock = lock, parts.spin = spin;
+
+    float force = 0;
+    {
+        const float beta = speed > 3.0f ? wrap(path - car.heading) : 0.0f;
+        const float r = yaw_rate_;
+        const float lat_g = std::clamp(speed * path_rate_ / G, -2.5f, 2.5f);
+        const float front_dir = std::clamp(beta + A_FRONT * r / std::max(speed, 3.0f), -1.2f, 1.2f);
+        const float alpha = car.steer * LOCK - front_dir;
+        parts.beta = beta, parts.yaw_rate = r, parts.lat_g = lat_g, parts.alpha_front = alpha;
+
+        // The tyre: aligning torque against the front slip angle, and the trail left
+        const float a = std::fabs(alpha);
+        const float f = a < peak ? std::sin(0.5f * PI * a / peak) : 0.4f + 0.6f * std::exp(-(a - peak) / 0.25f);
+        const float trail = a < peak ? 1.0f : 0.35f + 0.65f * std::exp(-(a - peak) / 0.15f);
+        const float sat = -sgn(alpha) * f * 0.55f;
+        // (the bend's weight stiffens the same pull: none when the front wheels
+        // point down their path, as with the counter-steer just right in a drift)
+        const float corner = -sgn(alpha) * std::min(1.0f, std::fabs(lat_g) / 1.3f) * std::min(1.0f, a / peak) * trail * 0.45f;
+        // Strength: none standing, growing with speed; lighter on loose ground,
+        // with the fronts locked, and when the car is going sideways or backwards
+        const float sf = smooth(1.0f, 14.0f, speed) * (0.75f + 0.25f * std::min(1.0f, speed / 40.0f));
+        const float spinning = 1.0f - smooth(1.2f, 1.6f, std::fabs(beta));
+        // (the steering's weight as the game's grip: ice half of asphalt)
+        const float scale = (0.3f + 0.7f * mu) * sf * load_ * spinning * (1.0f - 0.6f * lock) * t.sat;
+        sat_ += 0.6f * ((sat + corner) * scale - sat_);
+        parts.sat = sat * scale, parts.corner = corner * scale;
+        force += sat_;
+    }
+
+    // Centring at low speed, where the tyres align nothing
+    parts.centre = -car.steer * t.centre * 0.9f * (1.0f - smooth(2.0f, 12.0f, speed));
+    force += parts.centre;
+
+    // The surface, from the four wheels, in two layers as strong as the game's own noise for
+    // it: a wander about 5 times a second (stones and ruts nudging the wheel), and a vibration
+    // quicker with the speed (4 to 15 a second)
+    float texture = 0;
+    for (int w = 0; w < 4; w++) texture += 0.25f * rough(*gw[w]);
+    if (frames_ % 6 == 0) wander_to_ = rnd;
+    wander_ += 0.25f * (wander_to_ - wander_);
+    phase_ += std::clamp(speed * 0.4f, 4.0f, 15.0f) / HZ;
+    if (phase_ >= 1.0f) phase_ -= 1.0f;
+    const float vib = phase_ < 0.5f ? 1.0f : -1.0f;
+    float surface = (0.12f * (1.0f + 0.3f * snow_part) * wander_ + 0.07f * (1.0f - 0.8f * snow_part) * vib) * texture * pace;
+    const uint32_t s = car.section;
+    const int g0 = car.ground & 15, g1 = (car.ground >> 4) & 15;
+    const bool bridge = (g0 == 2 || g1 == 2) && ((s >= 0x1C && s <= 0x21) || (s >= 0x94 && s <= 0x98));
+    if (bridge) {   // a knock on 2 frames of 5, every other one to the other side
+        surface += ((plank_ % 5) < 2 ? 0.12f : 0.0f) * ((plank_ / 5) % 2 ? 1.0f : -1.0f) * pace;
+        plank_++;
+    }
+    else plank_ = 0;
+    parts.surface = surface * road;
+    force += parts.surface;
+
+    // The tug of the draggier side (one side's wheels on gravel or in the mud)
+    // (drag: what grip a wheel's ground lacks)
+    const float left = 2.0f - gw[LEFT_EVEN > 0 ? 0 : 1]->mu - gw[LEFT_EVEN > 0 ? 2 : 3]->mu;
+    const float right = 2.0f - gw[LEFT_EVEN > 0 ? 1 : 0]->mu - gw[LEFT_EVEN > 0 ? 3 : 2]->mu;
+    parts.drag = 0.5f * (right - left) * 0.15f * pace * load_ * road;
+    force += parts.drag;
+
+    // Bumps: the roll's jolts kick the wheel to their side, the vertical ones shake it
+    bump_ = 0.6f * bump_ + std::clamp(jolt_roll / 0.6f, -1.0f, 1.0f) * 0.5f;
+    const float vertical = std::min(1.0f, std::fabs(jolt_v) / 0.6f + std::fabs(jolt_pitch) / 1.2f);
+    parts.bump = (0.22f * bump_ + 0.12f * vertical * (frames_ & 1 ? 1.0f : -1.0f)) * std::min(1.0f, 0.3f + speed / 15.0f) * road;
+    force += parts.bump;
+
+    // The wheels: a judder with the fronts locked, a squirm with them spinning
+    parts.wheels = (0.06f * lock * ((frames_ >> 1) & 1 ? 1.0f : -1.0f) + 0.05f * spin * rnd) * road;
+    force += parts.wheels;
+
+    // Impacts, read as the OGS telemetry reads them (telemetry_ogs.cpp, checked on
+    // recordings): the game's crashes are soft, so two ways over the last 6 frames.
+    //  - the velocity changing by more than driving does (its jitter alone faked 14 m/s in a
+    //    steering flick at 62 m/s; walls 28-33)
+    //  - the speed dropping with the brake off: suddenly from 4 m/s2, whatever came before
+    //    from 15 (driving loses at most 2-3). A Desert run (SR2_FFB_LOG): a landing on the
+    //    rough sideways lost 61 -> 38 m/s at about 60 m/s2 with the velocity never changing
+    //    more than 7 m/s in 0.1 s
+    //  - another car coming inside the player's (ffb_model_frame)
+    // (more than 15 m/s changed in ONE frame is the game resetting the car, as at the finish
+    // or on quitting, not a crash: the history starts again)
+    {
+        const int last = (frames_ - 1) & 7;
+        if (frames_ >= 2 && std::hypot(car.vx - hvx_[last], car.vz - hvz_[last]) > 15.0f) {
+            for (int i = 0; i < 8; i++) hvx_[i] = car.vx, hvz_[i] = car.vz;
+            for (float& v : hsp_) v = speed;
+        }
+    }
+    const int old = (frames_ + 2) & 7;
+    const float dx = car.vx - hvx_[old], dz = car.vz - hvz_[old];
+    hvx_[frames_ & 7] = car.vx, hvz_[frames_ & 7] = car.vz;
+    const float dv6 = frames_ >= 8 ? std::sqrt(dx * dx + dz * dz) : 0.0f;
+    hsp_[frames_ & 15] = speed;
+    float slow = 0, lost = 0, lost_before = 0, slow_then = 0;
+    if (frames_ >= 13) {
+        lost = hsp_[(frames_ - 6) & 15] - speed;
+        lost_before = hsp_[(frames_ - 12) & 15] - hsp_[(frames_ - 6) & 15];
+        slow = lost * HZ / 6.0f;   // m/s2 of speed lost
+        slow_then = (hsp_[(frames_ - 9) & 15] - hsp_[(frames_ - 3) & 15]) * HZ / 6.0f;   // the same, 3 frames ago
+    }
+    const bool sudden = lost > 2.0f * std::max(lost_before, 0.0f) + 0.15f;
+    // (the sudden ones from 6 m/s2 and 15 m/s here: a wheel kick is felt more than a telemetry
+    // event, and wiggling through the mud slowly made 4-5 m/s2 dips)
+    // (the brake let go for 0.2 s: the 6 frames looked back over still held the braking, and going
+    // from the brake back to the accelerator gave a jolt)
+    brake_off_ = car.brake < 0.3f ? brake_off_ + 1 : 0;
+    // With the brake down, the braking itself is no hit: the brakes alone reached 37 m/s2, steady
+    // (straight or in a bend). A wall met braking adds a sudden slowing on top (37 -> 42-68 within
+    // a few frames, the game playing its wall hit sound): that rise, with the sound, or past
+    // anything the brakes do
+    wall_ago_ = car.wall_sound ? 0 : std::min(wall_ago_ + 1, 1000);
+    const float rise = slow - slow_then;
+    const bool braking = brake_off_ < 12;
+    // And with the brake off too, the game's sound decides: sliding sideways on ice through a
+    // hairpin, gas down, scrubbed 20-34 m/s2 for over a second with no sound, and was felt as a
+    // crash all the way round. With no sound only what nothing but a crash does (over 48, rising)
+    const bool heard = wall_ago_ <= 8;
+    const bool past = rise > 4.0f && slow > 48.0f;
+    const bool slowing = !car.in_air && (braking ? (rise > 4.0f && slow > 20.0f && heard) || past
+                                                 : ((slow > 15.0f || (slow > 6.0f && sudden && speed > 15.0f)) && heard) || past);
+    const float l_vec = dv6 > 14.0f ? std::clamp((dv6 - 14.0f) / 14.0f, 0.2f, 1.0f) : 0.0f;
+    // (braking, as hard as the slowing past the brakes' own)
+    const float l_slow = !slowing ? 0.0f
+                         : braking ? std::clamp((slow - 25.0f) / 40.0f, 0.3f, 1.0f)
+                                   : std::clamp((slow - 4.0f) / 31.0f, 0.2f, 1.0f);
+    const float l_car = car.contact > 0 ? std::clamp(0.2f + 0.8f * car.contact / 20.0f, 0.2f, 1.0f) : 0.0f;
+    const float hit = std::max({l_vec, l_slow, l_car});
+    parts.dv6 = dv6, parts.slow = slow, parts.hit = hit;
+    // (the yaw rate 6 frames ago: a hit swings the nose)
+    const float dr = yaw_rate_ - hr_[old];
+    hr_[frames_ & 7] = yaw_rate_;
+    if (cool_ > 0) cool_--;
+    else last_hit_ = 0;
+    if (hit > 0 && (cool_ == 0 || hit > last_hit_ + 0.25f)) {
+        // A pull away from what hit the car (+ the right). Another car: away from its side.
+        // Else the way the car was pushed (the change of velocity across it); a wall met nearly
+        // head on or glancing pushes it little sideways, but swings its nose, and the front
+        // wheels go the same way; straight on, either way
+        const float h = car.heading;
+        const float across = dx * std::cos(h) - dz * std::sin(h);
+        const float side = l_car >= hit && car.contact_side != 0 ? -car.contact_side
+                           : std::fabs(across) > 1.5f         ? sgn(across)
+                           : std::fabs(dr) > 0.2f             ? sgn(dr)
+                                                              : ((frames_ & 1) ? 1.0f : -1.0f);
+        impact_side_ = side;
+        impact_target_ = side * (0.3f + 0.7f * hit);
+        impact_hold_ = 12 + int(18.0f * hit);   // held 0.2..0.5 s
+        jolt_frames_ = 3;
+        rattle_ = std::max(rattle_, hit);
+        last_hit_ = hit;
+        cool_ = 45;   // (one crash is one pull for 0.75 s, unless it gets much harder)
+    }
+    // The pull: in over 2-3 frames, held, then let go over about 0.3 s
+    if (impact_hold_ > 0) {
+        impact_ += 0.5f * (impact_target_ - impact_);
+        impact_hold_--;
+    } else {
+        impact_ *= 0.88f;
+    }
+    // ... and while the car keeps losing speed (scraping along a wall, ploughing on), a pull to
+    // the same side with a judder
+    scrape_ = std::max(scrape_ * 0.85f, l_slow);
+    if (scrape_ < 0.01f) impact_side_ = 0;
+    // A landing: a thump that rings down at about 10 Hz (3 frames each way) over about a
+    // quarter of a second, as hard as the flight was long
+    if (car.in_air) air_++;
+    else {
+        if (air_ >= 6) thump_ = std::max(thump_, std::clamp(float(air_) / 25.0f, 0.5f, 1.0f)), landed_ = 0;
+        air_ = 0;
+    }
+    float thump = 0;
+    if (landed_ >= 0) {
+        thump = thump_ * ((landed_ / 3) & 1 ? -1.0f : 1.0f);
+        thump_ *= 0.88f;
+        if (++landed_ > 18 || thump_ < 0.02f) landed_ = -1, thump_ = 0;
+    }
+    const float alt2 = (frames_ >> 1) & 1 ? 1.0f : -1.0f;
+    // The jolt: a hit landing, sharp, before the pull has built (the pull alone, in under the
+    // steering's own force, was not felt in a practice run: -0.6 against +0.25 of aligning)
+    float jolt = 0;
+    if (jolt_frames_ > 0) {
+        jolt = impact_target_ * (jolt_frames_ == 3 ? 0.8f : 0.5f);
+        jolt_frames_--;
+    }
+    // ... and while it pulls, the steering's own force halved: the car shoved, its tyres scrubbing
+    if (impact_hold_ > 0) force -= 0.5f * sat_;
+    parts.impact = (jolt + impact_ + 0.25f * rattle_ * alt2 + scrape_ * (0.3f * impact_side_ + 0.15f * alt2) + 1.6f * thump) * t.impacts;
+    force += parts.impact;
+    rattle_ *= 0.85f;
+    if (std::fabs(impact_) < 0.01f && impact_hold_ == 0) impact_ = 0;
+    if (rattle_ < 0.01f) rattle_ = 0;
+    if (scrape_ < 0.01f) scrape_ = 0;
+
+    out.force = std::clamp(force, -1.0f, 1.0f);
+    out.shake = std::clamp(std::max({hit, rattle_, scrape_, thump_, texture * pace * t.road, 0.5f * lock, 0.3f * spin}), 0.0f, 1.0f);
+    return out;
+}
+
+// ---- on the game's RAM ----
+
+namespace {
+
+float rdf(uint32_t a) {
+    uint32_t u = rd32(a);
+    float f;
+    memcpy(&f, &u, 4);
+    return std::isfinite(f) ? f : 0.0f;
+}
+
+FfbModel g_model;
+// The game's collision sounds since the last frame: 1 another car, 2 a wall or the scenery
+int g_sounds = 0;
+bool g_model_fresh = true;   // the model was reset: a new race
+bool g_model_fresh_delay = true;
+
+}  // namespace
+
+void ffb_game_sound(uint8_t status, uint8_t d1, uint8_t d2) {
+    if (status != 0xA0 || d1 != 0x14) return;
+    g_sounds |= d2 == 0x04 ? 1 : 2;
+}
+
+bool ffb_model_frame(const FfbTuning& t, FfbOut& out, unsigned long long frame_no) {
+    using namespace game_ram;
+    static const bool log = getenv("SR2_FFB_LOG") != nullptr;
+    const uint32_t car = rd32(PLAYER_CAR);
+    const bool racing = rd32(SEQUENCE) == 1 && rd32(PHASE) == 1 && car != 0 && car < 0x800000 &&
+                        int32_t(rd32(G_CAR_STATUS)) == 1;
+    const int sounds = g_sounds;
+    g_sounds = 0;
+    if (!racing) {
+        g_model.reset();
+        g_model_fresh = true;
+        g_model_fresh_delay = true;
+        return false;
+    }
+    constexpr float ANGLE = 2.0f * PI / 65536.0f;
+    FfbCar c;
+    c.racing = true;
+    c.vx = rdf(car + 0x0C) * HZ;
+    c.vz = rdf(car + 0x14) * HZ;
+    c.y = rdf(car + 0x04);
+    c.pitch = float(int16_t(rd16(car + 0x18))) * ANGLE;
+    c.heading = -float(int16_t(rd16(car + 0x1A))) * ANGLE;
+    c.roll = float(int16_t(rd16(car + 0x1C))) * ANGLE;
+    for (int w = 0; w < 4; w++) {
+        float v = rdf(car + 0x64 + 4 * w) * HZ;
+        c.wheel[w] = std::fabs(v) < 200.0f ? v : 0.0f;
+    }
+    c.ground = rd16(car + 0x46);
+    c.section = rd32(car + 0x48);
+    c.in_air = rd32(IN_AIR) == 1;
+    c.steer = std::clamp((float(g_inputs.steer) - 128.0f) / 127.0f, -1.0f, 1.0f);
+    c.gas = std::clamp(float(g_inputs.accel) / 255.0f, 0.0f, 1.0f);
+    c.brake = std::clamp(float(g_inputs.brake) / 255.0f, 0.0f, 1.0f);
+    c.wall_sound = (sounds & 2) != 0;
+    // Another car hitting the player's. The cars in view (0x225A30, the OGS telemetry's list:
+    // position +0, velocity +0x0C / +0x14) near the player's are followed frame by frame, and a
+    // hit is the frame the game's collision pushes the two apart: their closing speed (along the
+    // line between them) falling by 2.5 m/s or more in one frame. Firing as soon as a car came
+    // within a box (2 m across, 4.5 along) felt early on the wheel: in a Desert championship
+    // (SR2_TELEMETRY_LOG traces) a car rear-ended at 22 m/s entered it at 4.4 m and was met at
+    // about 3.2; one cutting in from the left entered at 2.6 m across and bounced off at 1.2-1.7
+    {
+        struct Near {
+            uint32_t car = 0;
+            float closing = 0;   // last frame's, m/s (+ coming together)
+            int cool = 0;        // frames before it can hit again
+            bool inside = false; // inside the contact box
+        };
+        static Near near[16];
+        if (g_model_fresh) for (Near& n : near) n = Near{};
+        Near next[16];
+        int n_next = 0;
+        float near_d = 1e9f, near_across = 0, near_closing = 0;   // the nearest car, should the sound come with no candidate
+        const float px = rdf(car), py = rdf(car + 4), pz = rdf(car + 8);
+        const float pvx = rdf(car + 0x0C) * HZ, pvz = rdf(car + 0x14) * HZ;
+        const float ch = std::cos(c.heading), sh = std::sin(c.heading);
+        const uint32_t count = std::min(rd32(VISIBLE_COUNT), 16u);
+        for (uint32_t i = 0; i < count && n_next < 16; i++) {
+            const uint32_t r = rd32(VISIBLE_CARS + 4 * i);
+            if (r == 0 || r == car || (r & 3) != 0 || r >= RAM_SIZE - 0x40) continue;
+            const float rx = rdf(r) - px, ry = rdf(r + 4) - py, rz = rdf(r + 8) - pz;
+            const float across = rx * ch - rz * sh, along = rx * sh + rz * ch;   // (+ the right, + ahead)
+            // (near enough to touch: a margin past the closest contacts seen, 2.0 across and 3.3 along)
+            if (std::fabs(across) >= 2.8f || std::fabs(ry) >= 2.5f || std::fabs(along) >= 5.0f) continue;
+            const float d = std::max(0.3f, std::sqrt(rx * rx + rz * rz));
+            const float rvx = rdf(r + 0x0C) * HZ - pvx, rvz = rdf(r + 0x14) * HZ - pvz;
+            const float closing = -(rx * rvx + rz * rvz) / d;
+            if (d < near_d) near_d = d, near_across = across, near_closing = closing;
+            // (and, should the velocities not show the bump, coming inside a box the size of the
+            // contacts seen: 3.2-3.4 along nose to tail, 1.2-2.0 across)
+            Near now{r, closing, 0, std::fabs(across) < 2.1f && std::fabs(along) < 3.5f};
+            bool known = false;
+            for (const Near& o : near) {
+                if (o.car != r) continue;
+                known = true;
+                now.cool = std::max(0, o.cool - 1);
+                const float drop = o.closing - closing;
+                const bool pushed = o.closing > 0.5f && drop > 2.5f;
+                const bool entered = now.inside && !o.inside;
+                if ((pushed || entered) && now.cool == 0) {
+                    // how hard: the speed they met at, and how much of it the bump took
+                    const float hard = std::max({o.closing, drop, 1.0f});
+                    if (hard > c.contact) c.contact = hard, c.contact_side = across >= 0 ? 1.0f : -1.0f, c.contact_pushed = pushed;
+                    now.cool = 20;
+                    if (log)
+                        printf("[ffb] frame %llu car %08X hit on the %s at %.1f across %.1f along, closing %.1f -> %.1f m/s (%s)\n", frame_no, r,
+                               across >= 0 ? "right" : "left", across, along, o.closing, closing, pushed ? "pushed apart" : "box");
+                }
+            }
+            // (a car already inside on the race's first frame, or seen first inside, is not a hit)
+            if (!known) now.cool = now.inside ? 20 : 0;
+            next[n_next++] = now;
+        }
+        for (int i = 0; i < 16; i++) near[i] = i < n_next ? next[i] : Near{};
+        // The game's own car hit sound (A0 14 04) decides: it came the frame after the tracker's
+        // true hits, and never with the box's false ones. The sound fires the candidate seen up to 6
+        // frames before (or the nearest car); a candidate with no sound is dropped, unless it was
+        // pushed apart (then felt anyway, 6 frames on, should the sound be missed)
+        struct Candidate {
+            float contact = 0, side = 0;
+            bool pushed = false;
+            int age = -1;   // -1 none
+        };
+        static Candidate cand;
+        if (g_model_fresh) cand = Candidate{};
+        if (c.contact > 0 && (cand.age < 0 || c.contact > cand.contact)) cand = {c.contact, c.contact_side, c.contact_pushed, 0};
+        c.contact = 0, c.contact_side = 0;
+        int waited = 0;
+        if (sounds & 1) {
+            if (cand.age >= 0) {
+                c.contact = cand.contact, c.contact_side = cand.side;
+            } else if (near_d < 6.0f) {
+                c.contact = std::max(near_closing, 3.0f), c.contact_side = near_across >= 0 ? 1.0f : -1.0f;
+            }
+            if (log) printf("[ffb] frame %llu the game's car hit sound: %s\n", frame_no,
+                            cand.age >= 0 ? "the tracked hit" : near_d < 6.0f ? "the nearest car" : "no car near");
+            cand = Candidate{};
+        } else if (cand.age >= 0 && ++cand.age > 6) {
+            if (cand.pushed) c.contact = cand.contact, c.contact_side = cand.side, waited = 6;
+            if (log) printf("[ffb] frame %llu no car hit sound: %s\n", frame_no, cand.pushed ? "felt anyway" : "dropped");
+            cand = Candidate{};
+        }
+        g_model_fresh = false;
+        // The hit felt contact_delay frames on, with what the picture shows then
+        struct Pending {
+            float contact, side;
+            int at;
+        };
+        static Pending pending[8];
+        static int frame = 0;
+        static int n_pending = 0;
+        if (g_model_fresh_delay) n_pending = 0, g_model_fresh_delay = false;
+        frame++;
+        if (c.contact > 0 && n_pending < 8)
+            pending[n_pending++] = {c.contact, c.contact_side, frame + std::max(0, std::clamp(t.contact_delay, 0, 15) - waited)};
+        c.contact = 0, c.contact_side = 0;
+        for (int i = 0; i < n_pending;) {
+            if (pending[i].at <= frame) {
+                if (pending[i].contact > c.contact) c.contact = pending[i].contact, c.contact_side = pending[i].side;
+                pending[i] = pending[--n_pending];
+            } else {
+                i++;
+            }
+        }
+    }
+    out = g_model.step(c, t);
+    if (log) {
+        const FfbModel::Parts& p = g_model.parts;
+        printf("[ffb+] %llu v %5.1f gas %.2f brake %.2f steer %+.2f beta %+.3f r %+.2f latG %+.2f alpha %+.3f | sat %+.2f corner %+.2f centre %+.2f "
+               "surf %+.2f drag %+.2f bump %+.2f wheels %+.2f impact %+.2f (dv6 %.1f slow %.0f hit %.2f lock %.2f spin %.2f ground %04X%s) "
+               "-> %+.2f shake %.2f\n",
+               frame_no, p.speed, c.gas, c.brake, c.steer, p.beta, p.yaw_rate, p.lat_g, p.alpha_front, p.sat, p.corner, p.centre, p.surface, p.drag,
+               p.bump, p.wheels, p.impact, p.dv6, p.slow, p.hit, p.lock, p.spin, c.ground, c.in_air ? " AIR" : "", out.force, out.shake);
+    }
+    return true;
+}

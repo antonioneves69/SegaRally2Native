@@ -375,7 +375,9 @@ bool g_model_fresh_delay = true;
 
 void ffb_game_sound(uint8_t status, uint8_t d1, uint8_t d2) {
     if (status != 0xA0 || d1 != 0x14) return;
-    // (04..07 another car, by the side 0x2242E0 gives; 00..03 a wall, by the corners: fn_0003239C, fn_0002FBFC)
+    // (04..07 another car, by the side 0x2242E0 gives; 00..03 a wall, by the corners: fn_0003239C, fn_0002FBFC;
+    // 08 a sign knocked, played by its task fn_000635C0 alone: no hit)
+    if (d2 == 0x08) return;
     g_sounds |= d2 >= 0x04 && d2 <= 0x07 ? 1 : 2;
 }
 
@@ -505,7 +507,38 @@ bool ffb_model_frame(const FfbTuning& t, FfbOut& out, unsigned long long frame_n
         else if (cand.age >= 0 && ++cand.age > 6) cand = Candidate{};
         c.contact = 0, c.contact_side = 0;
         if (contact_cool > 0) contact_cool--;
-        if (touched && contact_cool == 0) {
+        // Not every push is a car's: the course's cones, signs and tyre barriers are in the same
+        // collision list (0x225560) as the rival cars (the cones of the start lines and of RIVIERA's
+        // mini game among them), the cones and signs with the cars' own type word (0x4005). Told
+        // apart by the task each belongs to: a cone's (0x60AC0, its collision object at +0x54), a
+        // sign's (0x635C0, +0x50), a tyre barrier's (0x64204, +0x50); a rival car's is 0x33FE8
+        // (+0x58). Each of this frame's contacts (0x224908, entries of 32 bytes from 0x22490C, the
+        // other's position at +8 / +0x10) is matched to the nearest object of the list: only these,
+        // none of it felt (docs/game_ram.md, Collisions)
+        auto course_object = []() {
+            constexpr uint32_t CONTACTS = 0x224908, CONTACT_ENTRIES = 0x22490C, COLLISION_LIST = 0x225560;
+            const uint32_t n = std::min(rd32(CONTACTS), 8u);
+            if (n == 0) return false;
+            for (uint32_t e = 0; e < n; e++) {
+                const float x = rdf(CONTACT_ENTRIES + 32 * e + 8), z = rdf(CONTACT_ENTRIES + 32 * e + 0x10);
+                float best = 1e9f;
+                bool object = false;
+                for (uint32_t i = 0; i < 256; i++) {
+                    const uint32_t o = rd32(COLLISION_LIST + 4 * i);
+                    if (o < 0x100 || o >= RAM_SIZE - 0x20 || (o & 3) != 0) break;
+                    const float dx = rdf(o + 8) - x, dz = rdf(o + 0x10) - z, d = dx * dx + dz * dz;
+                    if (d < best)
+                        best = d, object = rd32(o - 0x54) == 0x60AC0 || rd32(o - 0x50) == 0x635C0 || rd32(o - 0x50) == 0x64204;
+                }
+                // (a knocked cone flies on with the car: its object is a frame on, 0.4-1 m away at 30-45 m/s and
+                // more faster; a car's contact is nearest its own object anyway)
+                if (!object || best > 9.0f) return false;   // a car, or not known: a hit
+            }
+            return true;
+        };
+        if (touched && contact_cool == 0 && course_object()) {
+            if (log) printf("[ffb] frame %llu contact with a cone, sign or tyre barrier: not felt\n", frame_no);
+        } else if (touched && contact_cool == 0) {
             // the other car is on the side the push comes from
             const float push_across = push_x * ch - push_z * sh;   // (+ to the right)
             c.contact = std::max({cand.age >= 0 ? cand.contact : 0.0f, near_d < 6.0f ? near_closing : 0.0f, 1.5f});

@@ -29,7 +29,8 @@ RAM.
   sound. Other cars hit through the game's own car-to-car collision (the
   push it gives the player's car, read every frame), so light touches and
   rubbing side by side are felt too; a tracker of the cars nearby says how
-  hard. The wheel is pulled away from what hit the car. Landings give a
+  hard. Cones, signs and tyre barriers push the car the same way and are
+  not felt. The wheel is pulled away from what hit the car. Landings give a
   thump. Braking or sliding alone is never a crash.
 - **Centring and damping:** a low-speed centring force, and the wheel's own
   damper effect.

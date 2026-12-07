@@ -303,6 +303,8 @@ private:
     std::vector<uint32_t> glow_fine_of_, glow_fine_start_, glow_fine_list_;
     CellTable glow_mid_;                       // ... and by 1.5-unit cells
     std::vector<uint32_t> glow_mid_start_, glow_mid_list_;
+    std::vector<const R3DVertex*> glow_nears_;   // each glow's nearest scenery corner, this frame
+    std::vector<uint64_t> glow_around_;          // ... and the 27 cells round it
     uint32_t glow_rings_ = 0;          // glows searched in the middle grid too
     uint32_t glow_check_differ_ = 0;   // SR2_GLOW_CHECK: glows whose nearest corner differs from the old search's (SR2_BACK_CHECK: back corners placed differently)
     KeyIndex back_front_, back_near_;                    // link_previous: the world's corners facing the camera, by place and by 5 cm cell

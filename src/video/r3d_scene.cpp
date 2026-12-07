@@ -7,9 +7,11 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <thread>
 #include <unordered_map>
 #ifdef _WIN32
 #include <intrin.h>   // __popcnt: MSVC knows it without this, clang for Windows does not
@@ -1127,17 +1129,51 @@ void R3DSceneBuilder::link_previous(R3DScene& out) {
         // same cells in the same order: the same nearest corner
         CellTable& cells = glow_cells_;
         bool have_grid = false;
+        // With many glows (snow thrown up on Snowy, 10000 of them) the work for
+        // each glow goes out to a few threads in blocks: each glow's own, the
+        // frame only read
+        static const unsigned GLOW_THREADS = std::clamp(std::thread::hardware_concurrency() / 2, 1u, 4u);
+        auto in_blocks = [&](auto&& each) {   // each(j) for every glow j
+            const size_t BLOCK = 256;
+            const size_t blocks = (glows.size() + BLOCK - 1) / BLOCK;
+            std::atomic<size_t> next{0};
+            auto work = [&] {
+                for (size_t b; (b = next.fetch_add(1)) < blocks;)
+                    for (size_t j = b * BLOCK; j < std::min(glows.size(), (b + 1) * BLOCK); j++) each(j);
+            };
+            const unsigned helpers = glows.size() >= 1024 ? unsigned(std::min<size_t>(GLOW_THREADS - 1, blocks - 1)) : 0;
+            std::vector<std::thread> pool;
+            for (unsigned k = 0; k < helpers; k++) pool.emplace_back(work);
+            work();
+            for (std::thread& th : pool) th.join();
+        };
         if (!cut && !glows.empty()) {
-            cells.reset(glows.size() * 27);
-            for (uint32_t t : glows) {
+            // The 27 cells round each glow (as the search below reckons them)
+            std::vector<uint64_t>& around_all = glow_around_;
+            around_all.resize(glows.size() * 27);
+            in_blocks([&](size_t j) {
                 float c[3];
-                centre(t, c);
+                centre(glows[j], c);
+                uint64_t* a = &around_all[j * 27];
                 for (int dx = -1; dx <= 1; dx++)
                     for (int dy = -1; dy <= 1; dy++)
                         for (int dz = -1; dz <= 1; dz++) {
                             float q[3] = {c[0] + dx * CELL, c[1] + dy * CELL, c[2] + dz * CELL};
-                            cells.insert(cell_key(q));
+                            *a++ = cell_key(q);
                         }
+            });
+            // (snow's glows crowd into few cells: a key met lately is not
+            // inserted again, and the table grows as it needs from room for a
+            // few a glow. Made for all 27 of every glow, its 10 MB were filled and
+            // met at random, out of the cache)
+            cells.reset(glows.size() * 2);
+            uint64_t recent[1024];
+            std::fill(std::begin(recent), std::end(recent), ~0ull);
+            for (uint64_t key : around_all) {
+                uint64_t& r = recent[(key * 0x9E3779B97F4A7C15ull) >> 54];
+                if (r == key) continue;
+                r = key;
+                cells.insert(key);
             }
             auto& hits = glow_hits_;
             hits.clear();
@@ -1227,29 +1263,27 @@ void R3DSceneBuilder::link_previous(R3DScene& out) {
             for (uint32_t i = wv->opaque_first; i < wv->opaque_first + wv->opaque_count && i < out.vertices.size(); i++)
                 if (follows(out.vertices[i]) && near_cells.count(cell_key(out.vertices[i].pos))) check_grid[cell_key(out.vertices[i].pos)].push_back(i);
         }
-        for (uint32_t t : glows) {
-            // How the scenery nearest its middle moved (none within 3 units:
-            // as the camera did)
-            float c[3], move[3] = {0, 0, 0};
-            centre(t, c);
+        // The scenery nearest each glow's middle (none within 3 units: nullptr),
+        // found first for all of them, on several threads when there are many:
+        // the search only reads the frame (corners' places and flags), each glow's
+        // on its own, so the same corner whichever thread finds it. (Snow thrown
+        // up on Snowy, 10000 glows: up to 24 ms a frame on one thread, the
+        // stutter round its hairpin and wherever the cars throw up much of it)
+        auto nearest = [&](size_t j, uint32_t& rings) -> const R3DVertex* {
+            float c[3];
+            centre(glows[j], c);
             const R3DVertex* near = nullptr;
             if (have_grid) {
                 // The 27 cells round it, in the order the search has always
                 // visited them: the nearest corner within 3 units, the first met
                 // in that order at that distance
-                uint64_t around[27];
+                const uint64_t* around = &glow_around_[j * 27];
                 uint32_t ids[27];
                 size_t total = 0;
-                int nk = 0;
-                for (int dx = -1; dx <= 1; dx++)
-                    for (int dy = -1; dy <= 1; dy++)
-                        for (int dz = -1; dz <= 1; dz++) {
-                            float q[3] = {c[0] + dx * CELL, c[1] + dy * CELL, c[2] + dz * CELL};
-                            around[nk] = cell_key(q);
-                            ids[nk] = cells.find(around[nk]);
-                            if (ids[nk] != CellTable::EMPTY) total += glow_start_[ids[nk] + 1] - glow_start_[ids[nk]];
-                            nk++;
-                        }
+                for (int nk = 0; nk < 27; nk++) {
+                    ids[nk] = cells.find(around[nk]);
+                    if (ids[nk] != CellTable::EMPTY) total += glow_start_[ids[nk] + 1] - glow_start_[ids[nk]];
+                }
                 auto every = [&] {   // through all of them, in that order
                     float best = CELL * CELL;
                     const R3DVertex* found = nullptr;
@@ -1318,11 +1352,31 @@ void R3DSceneBuilder::link_previous(R3DScene& out) {
                     const float settled = 2 * FINE - 0.01f;   // (all within it seen)
                     if (best >= settled * settled) {
                         search(glow_mid_, glow_mid_start_, glow_mid_list_, MID, 3);
-                        glow_rings_++;
+                        rings++;
                     }
                     near = best_n != ~0u ? &out.vertices[best_n] : nullptr;
                 }
             }
+            return near;
+        };
+        std::vector<const R3DVertex*>& nears = glow_nears_;
+        nears.assign(glows.size(), nullptr);
+        if (have_grid) {
+            std::atomic<uint32_t> rings_all{0};
+            in_blocks([&](size_t j) {
+                uint32_t rings = 0;
+                nears[j] = nearest(j, rings);
+                if (rings) rings_all += rings;
+            });
+            glow_rings_ += rings_all.load();
+        }
+        for (size_t j = 0; j < glows.size(); j++) {
+            // How the scenery nearest its middle moved (none within 3 units:
+            // as the camera did)
+            const uint32_t t = glows[j];
+            float c[3], move[3] = {0, 0, 0};
+            centre(t, c);
+            const R3DVertex* near = nears[j];
             if (glow_check) {
                 const R3DVertex* was = nullptr;
                 if (!check_grid.empty()) {

@@ -75,6 +75,12 @@ i7-6700K.
   frame apart. The first half reads the game's scene and the second matches it
   to the frame before. Both halves together still produce exactly the same
   scene.
+- **Heavy snow:** with about 10,000 snow glows, the frame matching still took
+  up to 25 ms. Each glow now finds its nearest scenery on up to four threads.
+  The table of cells round the glows is sized for the few cells they actually
+  share, where before it had room for 27 per glow. A drive with heavy snow went
+  from 328 slow frames out of 3,294 to 4. Every glow still finds the same
+  scenery (`SR2_GLOW_CHECK=1` counts no differences).
 
 There is no menu setting. To go back to one thread, set `SR2_PREP_ONE=1`.
 

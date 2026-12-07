@@ -179,7 +179,8 @@ FfbOut FfbModel::step(const FfbCar& car, const FfbTuning& t) {
     }
 
     // Centring at low speed, where the tyres align nothing
-    parts.centre = -car.steer * t.centre * 0.9f * (1.0f - smooth(2.0f, 12.0f, speed));
+    // (none in the air either, as the road's force below: the wheel light as a feather)
+    parts.centre = -car.steer * t.centre * 0.9f * (1.0f - smooth(2.0f, 12.0f, speed)) * load_;
     force += parts.centre;
 
     // The surface, from the four wheels, in two layers as strong as the game's own noise for
@@ -201,7 +202,7 @@ FfbOut FfbModel::step(const FfbCar& car, const FfbTuning& t) {
         plank_++;
     }
     else plank_ = 0;
-    parts.surface = surface * road;
+    parts.surface = surface * road * load_;   // (gone in the air, the wheels off the ground)
     force += parts.surface;
 
     // The tug of the draggier side (one side's wheels on gravel or in the mud)
@@ -214,7 +215,8 @@ FfbOut FfbModel::step(const FfbCar& car, const FfbTuning& t) {
     // Bumps: the roll's jolts kick the wheel to their side, the vertical ones shake it
     bump_ = 0.6f * bump_ + std::clamp(jolt_roll / 0.6f, -1.0f, 1.0f) * 0.5f;
     const float vertical = std::min(1.0f, std::fabs(jolt_v) / 0.6f + std::fabs(jolt_pitch) / 1.2f);
-    parts.bump = (0.22f * bump_ + 0.12f * vertical * (frames_ & 1 ? 1.0f : -1.0f)) * std::min(1.0f, 0.3f + speed / 15.0f) * road;
+    // (gone in the air: the body still rolls and pitches there, with nothing on the ground to kick the wheel)
+    parts.bump = (0.22f * bump_ + 0.12f * vertical * (frames_ & 1 ? 1.0f : -1.0f)) * std::min(1.0f, 0.3f + speed / 15.0f) * road * load_;
     force += parts.bump;
 
     // The wheels: a judder with the fronts locked, a squirm with them spinning
@@ -297,6 +299,8 @@ FfbOut FfbModel::step(const FfbCar& car, const FfbTuning& t) {
                                                               : ((frames_ & 1) ? 1.0f : -1.0f);
         impact_side_ = side;
         impact_target_ = side * (0.3f + 0.7f * hit);
+        // (another car: half again as strong, felt short of what the hit looked)
+        if (l_car >= hit) impact_target_ *= 1.5f;
         impact_hold_ = 12 + int(18.0f * hit);   // held 0.2..0.5 s
         jolt_frames_ = 3;
         rattle_ = std::max(rattle_, hit);
@@ -345,6 +349,7 @@ FfbOut FfbModel::step(const FfbCar& car, const FfbTuning& t) {
     if (scrape_ < 0.01f) scrape_ = 0;
 
     out.force = std::clamp(force, -1.0f, 1.0f);
+    out.load = load_;
     out.shake = std::clamp(std::max({hit, rattle_, scrape_, thump_, texture * pace * t.road, 0.5f * lock, 0.3f * spin}), 0.0f, 1.0f);
     return out;
 }
@@ -370,7 +375,8 @@ bool g_model_fresh_delay = true;
 
 void ffb_game_sound(uint8_t status, uint8_t d1, uint8_t d2) {
     if (status != 0xA0 || d1 != 0x14) return;
-    g_sounds |= d2 == 0x04 ? 1 : 2;
+    // (04..07 another car, by the side 0x2242E0 gives; 00..03 a wall, by the corners: fn_0003239C, fn_0002FBFC)
+    g_sounds |= d2 >= 0x04 && d2 <= 0x07 ? 1 : 2;
 }
 
 bool ffb_model_frame(const FfbTuning& t, FfbOut& out, unsigned long long frame_no) {
@@ -467,34 +473,51 @@ bool ffb_model_frame(const FfbTuning& t, FfbOut& out, unsigned long long frame_n
             next[n_next++] = now;
         }
         for (int i = 0; i < 16; i++) near[i] = i < n_next ? next[i] : Near{};
-        // The game's own car hit sound (A0 14 04) decides: it came the frame after the tracker's
-        // true hits, and never with the box's false ones. The sound fires the candidate seen up to 6
-        // frames before (or the nearest car); a candidate with no sound is dropped, unless it was
-        // pushed apart (then felt anyway, 6 frames on, should the sound be missed)
+        // The game's own car-to-car collision decides (docs/game_ram.md, Collisions). Every frame
+        // the player's car touches another, fn_0003239C adds the push the other gives it (from the
+        // other car to the player's, x / z) to a pair it decays every frame: 0x22F3B8 / 0x22F3BC
+        // = pair * decay (the double at 0xEE0E8) + push * k. What the decay does not explain is
+        // this frame's contact, and its direction the side of the other car. (The contact count
+        // itself, 0x224908, is cleared again before this runs.) Light touches and cars rubbing side
+        // by side included, where the game's car hit sound (A0 14 04) has a threshold and comes
+        // once a second at most. The push is the same size whatever the speed: how hard comes from
+        // the tracker above (the hit it saw up to 6 frames before, or the nearest car's closing
+        // speed), at least a light 1.5 m/s. While the cars stay in contact, a hit again every 20
+        // frames (rubbing)
+        constexpr uint32_t CAR_PUSH_X = 0x22F3B8, CAR_PUSH_Z = 0x22F3BC, CAR_PUSH_DECAY = 0xEE0E8;
         struct Candidate {
             float contact = 0, side = 0;
-            bool pushed = false;
             int age = -1;   // -1 none
         };
         static Candidate cand;
-        if (g_model_fresh) cand = Candidate{};
-        if (c.contact > 0 && (cand.age < 0 || c.contact > cand.contact)) cand = {c.contact, c.contact_side, c.contact_pushed, 0};
+        static int contact_cool = 0;
+        static float pair_x = 0, pair_z = 0;
+        const float now_x = rdf(CAR_PUSH_X), now_z = rdf(CAR_PUSH_Z);
+        uint64_t decay_bits = (uint64_t(rd32(CAR_PUSH_DECAY)) << 32) | rd32(CAR_PUSH_DECAY + 4);
+        double decay;
+        memcpy(&decay, &decay_bits, 8);
+        if (!(decay > 0.0 && decay < 1.0)) decay = 0.0;
+        const float push_x = now_x - float(pair_x * decay), push_z = now_z - float(pair_z * decay);
+        const bool touched = !g_model_fresh && std::fabs(push_x) + std::fabs(push_z) > 2e-4f;
+        pair_x = now_x, pair_z = now_z;
+        if (g_model_fresh) cand = Candidate{}, contact_cool = 0;
+        if (c.contact > 0 && (cand.age < 0 || c.contact > cand.contact)) cand = {c.contact, c.contact_side, 0};
+        else if (cand.age >= 0 && ++cand.age > 6) cand = Candidate{};
         c.contact = 0, c.contact_side = 0;
-        int waited = 0;
-        if (sounds & 1) {
-            if (cand.age >= 0) {
-                c.contact = cand.contact, c.contact_side = cand.side;
-            } else if (near_d < 6.0f) {
-                c.contact = std::max(near_closing, 3.0f), c.contact_side = near_across >= 0 ? 1.0f : -1.0f;
-            }
-            if (log) printf("[ffb] frame %llu the game's car hit sound: %s\n", frame_no,
-                            cand.age >= 0 ? "the tracked hit" : near_d < 6.0f ? "the nearest car" : "no car near");
-            cand = Candidate{};
-        } else if (cand.age >= 0 && ++cand.age > 6) {
-            if (cand.pushed) c.contact = cand.contact, c.contact_side = cand.side, waited = 6;
-            if (log) printf("[ffb] frame %llu no car hit sound: %s\n", frame_no, cand.pushed ? "felt anyway" : "dropped");
+        if (contact_cool > 0) contact_cool--;
+        if (touched && contact_cool == 0) {
+            // the other car is on the side the push comes from
+            const float push_across = push_x * ch - push_z * sh;   // (+ to the right)
+            c.contact = std::max({cand.age >= 0 ? cand.contact : 0.0f, near_d < 6.0f ? near_closing : 0.0f, 1.5f});
+            c.contact_side = push_across > 0 ? -1.0f : 1.0f;
+            contact_cool = 20;
+            if (log)
+                printf("[ffb] frame %llu car contact: push %+.4f %+.4f -> on the %s, %.1f m/s (%s)\n", frame_no, push_x, push_z,
+                       c.contact_side > 0 ? "right" : "left", c.contact, cand.age >= 0 ? "tracked hit" : near_d < 6.0f ? "nearest car" : "light");
             cand = Candidate{};
         }
+        // (fired the frame of contact: the sound it replaces came a frame later, contact_delay is tuned on that)
+        const int waited = -1;
         g_model_fresh = false;
         // The hit felt contact_delay frames on, with what the picture shows then
         struct Pending {

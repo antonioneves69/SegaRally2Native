@@ -26,11 +26,16 @@ RAM.
 - **Bumps:** from the body's roll and vertical jolts. The wheel judders with
   the front wheels locked and squirms with them spinning.
 - **Impacts:** walls and scenery hit only when the game plays its collision
-  sound, and other cars hit through the sound plus a tracker of the cars
-  nearby. The wheel is pulled away from what hit the car. Landings give a
+  sound. Other cars hit through the game's own car-to-car collision (the
+  push it gives the player's car, read every frame), so light touches and
+  rubbing side by side are felt too; a tracker of the cars nearby says how
+  hard. The wheel is pulled away from what hit the car. Landings give a
   thump. Braking or sliding alone is never a crash.
 - **Centring and damping:** a low-speed centring force, and the wheel's own
   damper effect.
+- **In the air:** the wheel goes light as a feather. The surfaces, bumps,
+  centring and damper fade with the front wheels' load, as the self-aligning
+  torque does. The landing's thump and the hits stay.
 
 **Settings** (OPTIONS > WHEEL)
 

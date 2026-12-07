@@ -55,6 +55,7 @@ struct FfbCar {
 struct FfbOut {
     float force = 0;   // -1..1, + pushes the wheel to the right
     float shake = 0;   // 0..1 (wheels without a constant force get it as rumble)
+    float load = 1;    // the front wheels' load, 0 in the air: the wheel's damper goes with it (light as a feather)
 };
 
 class FfbModel {

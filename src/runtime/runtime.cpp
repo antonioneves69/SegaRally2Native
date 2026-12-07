@@ -1351,8 +1351,10 @@ static void ffb_frame() {
     FfbOut model;
     if (wheel_ffb_enhanced() && ffb_model_frame(wheel_ffb_tuning(), model, g_frame)) {
         wheel_set_force(std::clamp(-model.force, -1.0f, 1.0f), std::max(0.5f * shake, model.shake));
+        wheel_set_damper_load(model.load);   // (the damper gone in the air)
     } else {
         wheel_set_force(std::clamp(force, -1.0f, 1.0f), shake);
+        wheel_set_damper_load(1.0f);
     }
     pad_rumble_frame(std::min(1.0f, shake * 2.5f), g_in_attract);
 }

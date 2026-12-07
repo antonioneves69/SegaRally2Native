@@ -254,6 +254,7 @@ struct Wheel {
     int16_t last_axis[16] = {};
     SDL_Haptic* haptic = nullptr;
     int constant = -1, spring = -1, damper = -1;
+    float damper_load = 1;   // the damper's share it was last made or updated with
     int16_t level = 0;
     bool rumble = false;   // no haptic effects: shakes as rumble
     int score = 0;         // how sure we are it is the wheel (pick_score)
@@ -271,7 +272,8 @@ Wheel* g_src[CTL_COUNT] = {};  // where each control is read (resolve)
 int g_last_gear = -2;         // the H shifter's position at the last poll
 WheelLive g_live;             // wheel_live()
 WheelState g_state;
-std::atomic<float> g_force{0}, g_shake{0};   // from the game thread (runtime.cpp ffb_frame)
+std::atomic<float> g_force{0}, g_shake{0};
+std::atomic<float> g_damper_load{1};   // (runtime.cpp ffb_frame: the front wheels' load, ENHANCED)   // from the game thread (runtime.cpp ffb_frame)
 bool g_focused = false;
 // WHEEL SETUP's force test: a push as the game would give it (+ to the right), instead of the game's
 bool g_testing = false;
@@ -383,21 +385,29 @@ void make_spring(Wheel& w) {
 
 // ENHANCED's damper: the wheel's own effect, run by the wheel at its own rate
 // (the model's force changes only 60 times a second), against its quick turns
-void make_damper(Wheel& w) {
-    if (!w.haptic) return;
-    if (w.damper >= 0) SDL_DestroyHapticEffect(w.haptic, w.damper);
-    w.damper = -1;
-    if (!(SDL_GetHapticFeatures(w.haptic) & SDL_HAPTIC_DAMPER) || g_cfg.ffb_damper <= 0 || !g_cfg.ffb_enhanced) return;
+// (its share, load: 0 in the air, where the wheel goes light as a feather)
+SDL_HapticEffect damper_effect(float load) {
     SDL_HapticEffect e;
     SDL_zero(e);
     e.type = SDL_HAPTIC_DAMPER;
     e.condition.direction.type = SDL_HAPTIC_CARTESIAN;
     e.condition.direction.dir[0] = 1;
     e.condition.length = SDL_HAPTIC_INFINITY;
-    uint16_t sat = uint16_t(0xFFFF * std::min(1.0f, g_cfg.ffb_damper * 1.5f));
-    int16_t coeff = int16_t(0x7FFF * g_cfg.ffb_damper * 0.6f);
+    const float d = g_cfg.ffb_damper * std::clamp(load, 0.0f, 1.0f);
+    uint16_t sat = uint16_t(0xFFFF * std::min(1.0f, d * 1.5f));
+    int16_t coeff = int16_t(0x7FFF * d * 0.6f);
     e.condition.right_sat[0] = e.condition.left_sat[0] = sat;
     e.condition.right_coeff[0] = e.condition.left_coeff[0] = coeff;
+    return e;
+}
+
+void make_damper(Wheel& w) {
+    if (!w.haptic) return;
+    if (w.damper >= 0) SDL_DestroyHapticEffect(w.haptic, w.damper);
+    w.damper = -1;
+    if (!(SDL_GetHapticFeatures(w.haptic) & SDL_HAPTIC_DAMPER) || g_cfg.ffb_damper <= 0 || !g_cfg.ffb_enhanced) return;
+    SDL_HapticEffect e = damper_effect(1.0f);
+    w.damper_load = 1;
     w.damper = SDL_CreateHapticEffect(w.haptic, &e);
     if (w.damper >= 0) SDL_RunHapticEffect(w.haptic, w.damper, 1);
 }
@@ -497,6 +507,14 @@ void apply_force(Wheel& w) {
             restart_haptics(w);
             g_vibration_seconds += double(SDL_GetTicksNS() - now) * 1e-9;
             next_restart = now + SDL_NS_PER_SECOND;
+        }
+    }
+    // ENHANCED's damper with the front wheels' load: gone in the air (a step of 5 %, or all the way)
+    if (w.haptic && w.damper >= 0) {
+        const float load = g_testing ? 1.0f : g_damper_load.load();
+        if (std::fabs(load - w.damper_load) > 0.05f || ((load == 0.0f || load == 1.0f) && load != w.damper_load)) {
+            SDL_HapticEffect e = damper_effect(load);
+            if (SDL_UpdateHapticEffect(w.haptic, w.damper, &e)) w.damper_load = load;
         }
     }
     float shake = g_shake.exchange(0.0f);
@@ -1702,6 +1720,11 @@ FfbTuning wheel_ffb_tuning() {
     t.centre = g_cfg.ffb_spring;
     t.contact_delay = g_cfg.ffb_contact_delay;
     return t;
+}
+
+void wheel_set_damper_load(float load) {
+    // (whole steps near the ends, so the damper is fully off in the air and fully back on the ground)
+    g_damper_load = load < 0.03f ? 0.0f : load > 0.97f ? 1.0f : load;
 }
 
 void wheel_set_force(float force, float shake) {

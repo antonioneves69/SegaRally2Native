@@ -98,4 +98,5 @@ private:
 // Every MIDI command the game sends the sound board (3 bytes): its collision sounds, A0 14 kind
 // (04 another car, 00-03 walls and the scenery, 08 a scrape), tell the model a hit is real
 void ffb_game_sound(uint8_t status, uint8_t d1, uint8_t d2);
-bool ffb_model_frame(const FfbTuning& t, FfbOut& out, unsigned long long frame = 0);
+// (attract: the attract demo is running, a race the game drives itself: not one either)
+bool ffb_model_frame(const FfbTuning& t, FfbOut& out, unsigned long long frame = 0, bool attract = false);

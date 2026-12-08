@@ -69,8 +69,9 @@ struct Config {
     float ffb_strength = 0.7f;    // the game's motor force
     float ffb_spring = 0.25f;     // centring spring (0 = none)
     bool ffb_invert = false;
-    // FFB MODE: ENHANCED (the force from the car, ffb_model.cpp) or ARCADE (the drive board's)
-    bool ffb_enhanced = true;
+    // FFB MODE: ENHANCED (the force from the car, ffb_model.cpp) or ARCADE (the drive board's,
+    // the default until ENHANCED has been tried on more wheels)
+    bool ffb_enhanced = false;
     float ffb_sat = 0.7f;       // SELF ALIGNING
     float ffb_road = 0.5f;      // ROAD FEEL
     float ffb_impacts = 0.7f;   // IMPACTS
@@ -94,7 +95,10 @@ const std::string& ctl_device(const Config& c, int k) {
     return !c.dev[k].empty() ? c.dev[k] : role_device(c, CTL[k].role);
 }
 
+void publish_ffb(const Config& c);
+
 void write_ini(const Config& c) {
+    publish_ffb(c);   // (every change of the settings is written: the game thread's copy with it)
     SDL_CreateDirectory("save");
     FILE* f = fopen(INI_FILE, "w");
     if (!f) return;
@@ -273,6 +277,19 @@ int g_last_gear = -2;         // the H shifter's position at the last poll
 WheelLive g_live;             // wheel_live()
 WheelState g_state;
 std::atomic<float> g_force{0}, g_shake{0};
+// FFB MODE and ENHANCED's strengths as the game thread reads them (wheel_ffb_enhanced,
+// wheel_ffb_tuning): g_cfg is rewritten on the main thread, by the menu and WHEEL SETUP
+// (wheel.ini's defaults until it is read)
+std::atomic<bool> g_ffb_on{Config().ffb_enhanced};
+std::atomic<float> g_ffb_sat{Config().ffb_sat}, g_ffb_road{Config().ffb_road}, g_ffb_impacts{Config().ffb_impacts},
+    g_ffb_centre{Config().ffb_spring};
+std::atomic<int> g_ffb_delay{Config().ffb_contact_delay};
+
+void publish_ffb(const Config& c) {
+    g_ffb_sat = c.ffb_sat, g_ffb_road = c.ffb_road, g_ffb_impacts = c.ffb_impacts;
+    g_ffb_centre = c.ffb_spring, g_ffb_delay = c.ffb_contact_delay;
+    g_ffb_on = c.ffb_enhanced;
+}
 std::atomic<float> g_damper_load{1};   // (runtime.cpp ffb_frame: the front wheels' load, ENHANCED)   // from the game thread (runtime.cpp ffb_frame)
 bool g_focused = false;
 // WHEEL SETUP's force test: a push as the game would give it (+ to the right), instead of the game's
@@ -616,6 +633,7 @@ void wheels_init() {
     }
     g_ok = true;   // the wheels already plugged in arrive as SDL_EVENT_JOYSTICK_ADDED
     g_cfg = read_ini(false);   // for OPTIONS > WHEEL before any wheel arrives (written once one does, or a row changes)
+    publish_ffb(g_cfg);
     for (Wheel*& s : g_src) s = &g_none;
     fake_init();
 }
@@ -730,6 +748,7 @@ static void add_device(uint32_t id, bool quiet) {
     if (!quiet) log_joystick(id);
     if (wheel_is_ours(id)) return;
     g_cfg = read_ini();
+    publish_ffb(g_cfg);
     // A device that is the wheel (named as it, or a wheel for SDL) stays the
     // wheel: controls that name it read it from there
     bool wheel_like = matches(id, g_cfg.device) || SDL_GetJoystickTypeForID(id) == SDL_JOYSTICK_TYPE_WHEEL;
@@ -1710,15 +1729,15 @@ const WheelState& wheel_state() { return g_state; }
 
 const WheelLive& wheel_live() { return g_live; }
 
-bool wheel_ffb_enhanced() { return g_cfg.ffb_enhanced; }
+bool wheel_ffb_enhanced() { return g_ffb_on.load(); }
 
 FfbTuning wheel_ffb_tuning() {
     FfbTuning t;
-    t.sat = g_cfg.ffb_sat;
-    t.road = g_cfg.ffb_road;
-    t.impacts = g_cfg.ffb_impacts;
-    t.centre = g_cfg.ffb_spring;
-    t.contact_delay = g_cfg.ffb_contact_delay;
+    t.sat = g_ffb_sat.load();
+    t.road = g_ffb_road.load();
+    t.impacts = g_ffb_impacts.load();
+    t.centre = g_ffb_centre.load();
+    t.contact_delay = g_ffb_delay.load();
     return t;
 }
 

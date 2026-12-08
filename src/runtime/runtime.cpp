@@ -1347,9 +1347,9 @@ static void ffb_frame() {
     force += 0.5f * (-f - force);
     // FFB MODE ENHANCED: in a race, the force worked out from the car
     // (ffb_model.cpp) instead, with the board's vibration kept as a shake for
-    // wheels that only rumble
+    // wheels that only rumble (not in the attract demo, as the pad's rumble)
     FfbOut model;
-    if (wheel_ffb_enhanced() && ffb_model_frame(wheel_ffb_tuning(), model, g_frame)) {
+    if (wheel_ffb_enhanced() && ffb_model_frame(wheel_ffb_tuning(), model, g_frame, g_in_attract)) {
         wheel_set_force(std::clamp(-model.force, -1.0f, 1.0f), std::max(0.5f * shake, model.shake));
         wheel_set_damper_load(model.load);   // (the damper gone in the air)
     } else {

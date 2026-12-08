@@ -381,11 +381,11 @@ void ffb_game_sound(uint8_t status, uint8_t d1, uint8_t d2) {
     g_sounds |= d2 >= 0x04 && d2 <= 0x07 ? 1 : 2;
 }
 
-bool ffb_model_frame(const FfbTuning& t, FfbOut& out, unsigned long long frame_no) {
+bool ffb_model_frame(const FfbTuning& t, FfbOut& out, unsigned long long frame_no, bool attract) {
     using namespace game_ram;
     static const bool log = getenv("SR2_FFB_LOG") != nullptr;
     const uint32_t car = rd32(PLAYER_CAR);
-    const bool racing = rd32(SEQUENCE) == 1 && rd32(PHASE) == 1 && car != 0 && car < 0x800000 &&
+    const bool racing = !attract && rd32(SEQUENCE) == 1 && rd32(PHASE) == 1 && car != 0 && car < 0x800000 &&
                         int32_t(rd32(G_CAR_STATUS)) == 1;
     const int sounds = g_sounds;
     g_sounds = 0;

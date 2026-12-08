@@ -90,7 +90,8 @@ NicoLauncher tells you when there is something new. Press **Update**.
 - Read through SDL (DirectInput too), with force feedback.
 - Reported working: Logitech, Thrustmaster, Fanatec, Moza, Simucube. I have no wheel, so I can't test them.
 - **OPTIONS > WHEEL > WHEEL SETUP**: set each control by moving it, plus force feedback, rotation and dead zone.
-- Trouble? `set SR2_WHEEL_LOG=1` and open an issue with the log.
+- **OPTIONS > WHEEL > FFB MODE**: **ARCADE** (default) is the cabinet's drive board. **ENHANCED** (opt in; how it feels on your wheel is welcome in the issues) works the force out from the car: the tyres pulling into the counter-steer in a slide, each wheel's surface, bumps, hits from walls and other cars, landings, a light wheel in the air. SELF ALIGNING, ROAD FEEL, IMPACTS and DAMPER set its strengths.
+- Trouble? `set SR2_WHEEL_LOG=1` (and `set SR2_FFB_LOG=1` for ENHANCED's force) and open an issue with the log.
 
 <table>
   <tr>

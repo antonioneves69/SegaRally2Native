@@ -11,6 +11,24 @@
 #   # ...          a comment, never shown
 # Newest entry at the top. Keep each one short: about ten lines fit.
 
+[57] 8 December 2026
+- Faster boot: the game keeps its compiled shaders, so launches after the first should start much quicker. A spinner shows while they are compiled.
+
+[56] 8 December 2026
+- Improved game boot: a black screen while the game loads, no more white window.
+
+[55] 8 December 2026
+- Telemetry and SYNC TO MONITOR are no longer experimental: telemetry is now in OPTIONS > GAME, SYNC TO MONITOR in OPTIONS > DISPLAY.
+
+[54] 8 December 2026
+- Gamepad: dead zone and sensitivity for the stick and triggers (OPTIONS > CONTROLS > STICK AND TRIGGERS).
+
+[53] 7 December 2026
+- Stage START!! screens: no more black speck in the top-left corner (or black line beside it in widescreen).
+
+[52] 7 December 2026
+- Ford Escort: the Ford logo on the rear should now read the right way round (HD LIVERIES).
+
 [51] 5 December 2026
 - HD art (car paint, HUD, menus) now comes from Nico HD Packs, downloaded with the update. Same look as before.
 

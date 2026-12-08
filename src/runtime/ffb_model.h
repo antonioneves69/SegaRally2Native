@@ -18,6 +18,9 @@
 //   impacts        walls, cars, rocks and landings: a kick to the side the
 //                  car was hit from, and a rattle
 //   centring       a spring at low speed, where there is no self aligning
+//   ENHANCED PLUS  all of the above and, from each wheel's suspension and ground: the
+//                  pull of a side slope, the steering heavier into a dip and lighter over
+//                  a crest, and a bump under one front wheel kicking the wheel to its side
 #pragma once
 #include <cstdint>
 
@@ -30,6 +33,11 @@ struct FfbTuning {
     // Frames a car hit waits before it is felt: the picture shows a game frame some frames after
     // it is worked out (interpolation, the swap chain, the monitor), and the wheel does not
     int contact_delay = 4;
+    // ENHANCED PLUS: ENHANCED and its per-wheel parts (the side slope's pull, the front's load,
+    // a bump under one front wheel), from the suspension and the ground under each wheel
+    bool plus = false;
+    // ENHANCED PLUS's strengths, 0..1 (0.5: as written below): the side slope, the front's load, the kicks
+    float plus_slope = 0.5f, plus_load = 0.5f, plus_kicks = 0.5f;
 };
 
 // One game frame of the player's car, as the game's RAM has it
@@ -42,6 +50,9 @@ struct FfbCar {
     float wheel[4] = {};        // wheel speeds, m/s (0, 1 the front)
     uint16_t ground = 0;        // a nibble a wheel (0, 1 the front): the ground type
     uint32_t section = 0;       // track section (the bridge)
+    // Per wheel (0 front left, 1 front right, 2 rear left, 3 rear right), for ENHANCED PLUS: its
+    // suspension's compression (m, about 0.125 at rest, more as it is loaded) and the ground's height under it (m)
+    float susp[4] = {}, ground_y[4] = {};
     bool in_air = false;
     float steer = 0;            // the wheel as the game reads it, -1 (left) .. 1 (right)
     float brake = 0, gas = 0;   // 0..1
@@ -71,6 +82,7 @@ public:
         float speed = 0, beta = 0, yaw_rate = 0, alpha_front = 0, lat_g = 0;
         float sat = 0, corner = 0, centre = 0, surface = 0, drag = 0, bump = 0, wheels = 0, impact = 0;
         float lock = 0, spin = 0, dv6 = 0, slow = 0, hit = 0, wall = 0;
+        float camber = 0, front_load = 1, kick = 0, land = 0;   // (ENHANCED PLUS)
     } parts;
 
 private:
@@ -94,6 +106,10 @@ private:
     int wall_ago_ = 1000;                                // frames since the game's wall hit sound
     int wall_free_ = 1000;                               // frames since the game last pushed the car off a wall
     uint32_t seed_ = 12345;
+    // ENHANCED PLUS: the side slope's pull (smoothed), the front suspension's last second, the last frame's suspension
+    bool plus_have_ = false;
+    float camber_ = 0, susp_avg_ = 0, susp_[4] = {};
+    float nose_ = 0;   // a landing: how much the front wheels came down ahead of the rear ones
 };
 
 // The model run on the game's RAM, once a game frame (runtime.cpp ffb_frame);

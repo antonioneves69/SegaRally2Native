@@ -6,9 +6,12 @@
 //      +0x00 float x3  position, metres (y up)
 //      +0x0C float x3  velocity, metres per game frame (y stays 0)
 //      +0x18 s16 x3    pitch, yaw (minus the heading), roll; 65536 = 360 deg
+//      +0x24 float x4  each wheel's suspension compression, m (about 0.125 at rest; 0 front left,
+//                      1 front right, 2 rear left, 3 rear right) (ENHANCED PLUS)
+//      +0x34 float x4  the ground's height under each wheel, m (ENHANCED PLUS)
 //      +0x46 u16       the ground under each wheel, a nibble a wheel (0, 1 the front)
 //      +0x48 u32       track section
-//      +0x64 float x4  wheel speeds, metres per game frame
+//      +0x64 float x4  wheel speeds, metres per game frame (one speed, the same four times)
 //   0x22F394  1 while the car is in the air
 //
 // The steering. The car is seen as a bicycle: its body slip angle (beta,
@@ -142,6 +145,16 @@ FfbOut FfbModel::step(const FfbCar& car, const FfbTuning& t) {
     if (car.in_air) load_ *= 0.6f;
     else load_ += 0.15f * (1.0f - load_);
 
+    // ENHANCED PLUS: the suspension and the ground under each wheel (the car object's +0x24 and +0x34,
+    // measured in Supermodel's agent mode: the four wheel speeds are one speed, the same four times, but
+    // these are each wheel's own; 0 and 2 the left, from where the ground heights fall on the course).
+    // The game moves no weight under braking (its body does not pitch): what they give is the ground's
+    const float susp_front = 0.5f * (car.susp[0] + car.susp[1]);
+    if (t.plus && !plus_have_) {
+        plus_have_ = true, susp_avg_ = susp_front, camber_ = 0;
+        for (int w = 0; w < 4; w++) susp_[w] = car.susp[w];
+    }
+
     // The front wheels against the car's speed: locked (braking), spinning
     const float front = 0.5f * (std::fabs(car.wheel[0]) + std::fabs(car.wheel[1]));
     float fastest = 0;
@@ -151,6 +164,7 @@ FfbOut FfbModel::step(const FfbCar& car, const FfbTuning& t) {
     parts.lock = lock, parts.spin = spin;
 
     float force = 0;
+    float sat_force = 0;   // the aligning part as it goes into the force (ENHANCED PLUS: with the front's load)
     {
         const float beta = speed > 3.0f ? wrap(path - car.heading) : 0.0f;
         const float r = yaw_rate_;
@@ -175,7 +189,17 @@ FfbOut FfbModel::step(const FfbCar& car, const FfbTuning& t) {
         const float scale = (0.3f + 0.7f * mu) * sf * load_ * spinning * (1.0f - 0.6f * lock) * t.sat;
         sat_ += 0.6f * ((sat + corner) * scale - sat_);
         parts.sat = sat * scale, parts.corner = corner * scale;
-        force += sat_;
+        sat_force = sat_;
+        if (t.plus) {
+            // ENHANCED PLUS: the front's load, its suspension against its last second's: heavier into
+            // a dip or a compression, lighter over a crest (1.7 cm a typical change in a Desert run, 3.7
+            // a strong one: 14 and 30 %)
+            const float front_load = std::clamp(1.0f + 16.0f * t.plus_load * (susp_front - susp_avg_), 0.65f, 1.45f);
+            susp_avg_ += (susp_front - susp_avg_) / 60.0f;
+            parts.front_load = front_load;
+            sat_force = sat_ * front_load;
+        }
+        force += sat_force;
     }
 
     // Centring at low speed, where the tyres align nothing
@@ -211,6 +235,42 @@ FfbOut FfbModel::step(const FfbCar& car, const FfbTuning& t) {
     const float right = 2.0f - gw[LEFT_EVEN > 0 ? 1 : 0]->mu - gw[LEFT_EVEN > 0 ? 3 : 2]->mu;
     parts.drag = 0.5f * (right - left) * 0.15f * pace * load_ * road;
     force += parts.drag;
+
+    if (t.plus) {
+        // ENHANCED PLUS: the side slope (the left wheels' ground less the right's over the track, 1.5 m;
+        // + falls to the right): the car runs downhill and the wheel drifts that way (+ the right).
+        // A wheel over no ground (off the course's mesh, past a ditch's edge) has its ground about 10 m
+        // under the car: that axle is left out. In a bend banked towards its inside, the banking carries
+        // the car round: as much of it as the bend's lateral G uses pulls half (an off-camber bend,
+        // falling to the outside, all of it). Smoothed, so a bump under one wheel is the kick below.
+        // About 0.1 a typical straight in the four courses' runs, 0.3 (the most) a ditch
+        auto ground_ok = [&](int w) { return car.ground_y[w] > car.y - 3.0f; };
+        float across = 0;
+        int axles = 0;
+        for (int a = 0; a < 4; a += 2)
+            if (ground_ok(a) && ground_ok(a + 1)) across += car.ground_y[a] - car.ground_y[a + 1], axles++;
+        float slope = axles ? across / float(axles) / 1.5f : camber_ / 1.8f;
+        if (slope * parts.lat_g > 0) slope -= 0.5f * sgn(slope) * std::min(std::fabs(slope), std::fabs(parts.lat_g));
+        camber_ += 0.15f * (std::clamp(slope * 1.8f, -0.3f, 0.3f) - camber_);
+        parts.camber = camber_ * pace * load_ * 2.0f * t.plus_slope;
+        force += parts.camber;
+        // A bump under one front wheel: its suspension compressing faster than the other's kicks the
+        // wheel to its side (7 mm a frame more typical, 13 strong: 0.11 and 0.2)
+        const float dl = car.susp[0] - susp_[0], dr = car.susp[1] - susp_[1];
+        parts.kick = std::clamp(-15.0f * (dl - dr), -0.35f, 0.35f) * std::min(1.0f, 0.3f + speed / 15.0f) * 2.0f * t.plus_kicks * load_;
+        force += parts.kick;
+        // A landing (the frames of ENHANCED's thump): the wheels come down one after the other, their
+        // suspension compressing again over a few frames (measured on Desert's and Mountain's jumps: a
+        // left front first, 1-2 cm a frame ahead of the right; a rear first). A front wheel down first kicks
+        // the wheel to its side; the fronts down ahead of the rears (nose first) make the thump harder
+        if (landed_ >= 0 && landed_ <= 8) {
+            const float drear = (car.susp[2] - susp_[2]) + (car.susp[3] - susp_[3]);
+            nose_ = std::max(nose_, std::clamp(((dl + dr) - drear) / 0.02f, 0.0f, 1.0f));
+            parts.land = (std::clamp(-20.0f * (dl - dr), -0.4f, 0.4f) + nose_ * thump_ * ((landed_ / 3) & 1 ? -1.0f : 1.0f)) * t.impacts;
+            force += parts.land;
+        } else nose_ = 0;
+        for (int w = 0; w < 4; w++) susp_[w] = car.susp[w];
+    }
 
     // Bumps: the roll's jolts kick the wheel to their side, the vertical ones shake it
     bump_ = 0.6f * bump_ + std::clamp(jolt_roll / 0.6f, -1.0f, 1.0f) * 0.5f;
@@ -356,7 +416,7 @@ FfbOut FfbModel::step(const FfbCar& car, const FfbTuning& t) {
         jolt_frames_--;
     }
     // ... and while it pulls, the steering's own force halved: the car shoved, its tyres scrubbing
-    if (impact_hold_ > 0) force -= 0.5f * sat_;
+    if (impact_hold_ > 0) force -= 0.5f * sat_force;
     parts.impact = (jolt + impact_ + 0.25f * rattle_ * alt2 + scrape_ * (0.45f * impact_side_ + 0.2f * alt2) + 1.6f * thump) * t.impacts;
     force += parts.impact;
     rattle_ *= 0.85f;
@@ -426,6 +486,7 @@ bool ffb_model_frame(const FfbTuning& t, FfbOut& out, unsigned long long frame_n
     }
     c.ground = rd16(car + 0x46);
     c.section = rd32(car + 0x48);
+    for (int w = 0; w < 4; w++) c.susp[w] = rdf(car + 0x24 + 4 * w), c.ground_y[w] = rdf(car + 0x34 + 4 * w);
     c.in_air = rd32(IN_AIR) == 1;
     c.steer = std::clamp((float(g_inputs.steer) - 128.0f) / 127.0f, -1.0f, 1.0f);
     c.gas = std::clamp(float(g_inputs.accel) / 255.0f, 0.0f, 1.0f);
@@ -601,6 +662,8 @@ bool ffb_model_frame(const FfbTuning& t, FfbOut& out, unsigned long long frame_n
                "-> %+.2f shake %.2f\n",
                frame_no, p.speed, c.gas, c.brake, c.steer, p.beta, p.yaw_rate, p.lat_g, p.alpha_front, p.sat, p.corner, p.centre, p.surface, p.drag,
                p.bump, p.wheels, p.impact, p.dv6, p.slow, p.hit, p.lock, p.spin, c.ground, c.in_air ? " AIR" : "", out.force, out.shake);
+        if (t.plus)
+            printf("[ffb+] %llu plus: camber %+.2f kick %+.2f front load %.2f land %+.2f\n", frame_no, p.camber, p.kick, p.front_load, p.land);
     }
     return true;
 }

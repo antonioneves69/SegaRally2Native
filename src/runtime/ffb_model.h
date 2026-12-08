@@ -50,6 +50,9 @@ struct FfbCar {
     float contact = 0, contact_side = 0;
     bool contact_pushed = false;   // (ffb_model_frame: the tracker saw the two pushed apart)
     bool wall_sound = false;   // the game played a hit on a wall or the scenery this frame
+    // The game's own wall contact this frame (fn_0002F378): the push the road's edges give the car's
+    // corners, m (world x / z; 0 none): scrapes and taps included, which neither slow the car nor play a sound
+    float wall_px = 0, wall_pz = 0;
 };
 
 struct FfbOut {
@@ -67,7 +70,7 @@ public:
     struct Parts {
         float speed = 0, beta = 0, yaw_rate = 0, alpha_front = 0, lat_g = 0;
         float sat = 0, corner = 0, centre = 0, surface = 0, drag = 0, bump = 0, wheels = 0, impact = 0;
-        float lock = 0, spin = 0, dv6 = 0, slow = 0, hit = 0;
+        float lock = 0, spin = 0, dv6 = 0, slow = 0, hit = 0, wall = 0;
     } parts;
 
 private:
@@ -89,6 +92,7 @@ private:
     int air_ = 0, plank_ = 0, cool_ = 0, landed_ = -1;   // landed_: frames since a landing (-1 none)
     int brake_off_ = 0;                                  // frames since the brake was let go
     int wall_ago_ = 1000;                                // frames since the game's wall hit sound
+    int wall_free_ = 1000;                               // frames since the game last pushed the car off a wall
     uint32_t seed_ = 12345;
 };
 

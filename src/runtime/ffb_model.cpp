@@ -279,8 +279,19 @@ FfbOut FfbModel::step(const FfbCar& car, const FfbTuning& t) {
                          : braking ? std::clamp((slow - 25.0f) / 40.0f, 0.3f, 1.0f)
                                    : std::clamp((slow - 4.0f) / 31.0f, 0.2f, 1.0f);
     const float l_car = car.contact > 0 ? std::clamp(0.2f + 0.8f * car.contact / 20.0f, 0.2f, 1.0f) : 0.0f;
-    const float hit = std::max({l_vec, l_slow, l_car});
-    parts.dv6 = dv6, parts.slow = slow, parts.hit = hit;
+    // The game's own wall contact: a touch that neither slows the car much nor plays a sound (a
+    // scrape, a tap, the tail clipping a wall out of a bend: in a Riviera race 10 of 36 touches were
+    // felt little or not at all). Its push is 0.005-0.015 m a frame scraping, 0.02-0.035 a tap, up
+    // to 0.1 a crash; across the car (+ the right) it is the side the wall shoves it, away from the
+    // wall. A touch's first frames (after 0.2 s with none) are a hit, as hard as the push
+    const float wall = std::hypot(car.wall_px, car.wall_pz);
+    const float wall_across = car.wall_px * std::cos(car.heading) - car.wall_pz * std::sin(car.heading);
+    const bool walled = wall > 0.002f;
+    if (walled && wall_free_ >= 12) wall_free_ = -4;   // (a touch's first 4 frames: its push builds)
+    const float l_wall = walled && wall_free_ < 0 ? std::clamp(0.3f + 10.0f * wall, 0.3f, 1.0f) : 0.0f;
+    wall_free_ = walled ? std::min(wall_free_ + 1, 0) : std::min(wall_free_ + 1, 1000);
+    const float hit = std::max({l_vec, l_slow, l_car, l_wall});
+    parts.dv6 = dv6, parts.slow = slow, parts.hit = hit, parts.wall = wall;
     // (the yaw rate 6 frames ago: a hit swings the nose)
     const float dr = yaw_rate_ - hr_[old];
     hr_[frames_ & 7] = yaw_rate_;
@@ -293,30 +304,35 @@ FfbOut FfbModel::step(const FfbCar& car, const FfbTuning& t) {
         // wheels go the same way; straight on, either way
         const float h = car.heading;
         const float across = dx * std::cos(h) - dz * std::sin(h);
+        // (a wall pushing the car: its push, the surest side)
         const float side = l_car >= hit && car.contact_side != 0 ? -car.contact_side
+                           : walled && std::fabs(wall_across) > 0.3f * wall ? sgn(wall_across)
                            : std::fabs(across) > 1.5f         ? sgn(across)
                            : std::fabs(dr) > 0.2f             ? sgn(dr)
                                                               : ((frames_ & 1) ? 1.0f : -1.0f);
         impact_side_ = side;
-        impact_target_ = side * (0.3f + 0.7f * hit);
+        impact_target_ = side * (0.45f + 0.85f * hit);
         // (another car: half again as strong, felt short of what the hit looked)
         if (l_car >= hit) impact_target_ *= 1.5f;
-        impact_hold_ = 12 + int(18.0f * hit);   // held 0.2..0.5 s
+        impact_hold_ = 18 + int(24.0f * hit);   // held 0.3..0.7 s
         jolt_frames_ = 3;
         rattle_ = std::max(rattle_, hit);
         last_hit_ = hit;
-        cool_ = 45;   // (one crash is one pull for 0.75 s, unless it gets much harder)
+        cool_ = 60;   // (one crash is one pull for 1 s, unless it gets much harder)
     }
-    // The pull: in over 2-3 frames, held, then let go over about 0.3 s
+    // The pull: in over 2-3 frames, held, then let go over about 0.5 s
     if (impact_hold_ > 0) {
         impact_ += 0.5f * (impact_target_ - impact_);
         impact_hold_--;
     } else {
-        impact_ *= 0.88f;
+        impact_ *= 0.92f;
     }
-    // ... and while the car keeps losing speed (scraping along a wall, ploughing on), a pull to
-    // the same side with a judder
-    scrape_ = std::max(scrape_ * 0.85f, l_slow);
+    // ... and while the car keeps losing speed (ploughing on) or the wall keeps pushing it
+    // (scraping along it), a pull to the same side with a judder (a wall's: less slow, leant on
+    // at 11 m/s it pulled 0.5 all along)
+    const float l_scrape = walled ? std::clamp(0.35f + 10.0f * wall, 0.35f, 0.8f) * std::clamp(speed / 30.0f, 0.3f, 1.0f) : 0.0f;
+    scrape_ = std::max({scrape_ * 0.85f, l_slow, l_scrape});
+    if (walled && std::fabs(wall_across) > 0.3f * wall) impact_side_ = sgn(wall_across);
     if (scrape_ < 0.01f) impact_side_ = 0;
     // A landing: a thump that rings down at about 10 Hz (3 frames each way) over about a
     // quarter of a second, as hard as the flight was long
@@ -341,7 +357,7 @@ FfbOut FfbModel::step(const FfbCar& car, const FfbTuning& t) {
     }
     // ... and while it pulls, the steering's own force halved: the car shoved, its tyres scrubbing
     if (impact_hold_ > 0) force -= 0.5f * sat_;
-    parts.impact = (jolt + impact_ + 0.25f * rattle_ * alt2 + scrape_ * (0.3f * impact_side_ + 0.15f * alt2) + 1.6f * thump) * t.impacts;
+    parts.impact = (jolt + impact_ + 0.25f * rattle_ * alt2 + scrape_ * (0.45f * impact_side_ + 0.2f * alt2) + 1.6f * thump) * t.impacts;
     force += parts.impact;
     rattle_ *= 0.85f;
     if (std::fabs(impact_) < 0.01f && impact_hold_ == 0) impact_ = 0;
@@ -415,6 +431,9 @@ bool ffb_model_frame(const FfbTuning& t, FfbOut& out, unsigned long long frame_n
     c.gas = std::clamp(float(g_inputs.accel) / 255.0f, 0.0f, 1.0f);
     c.brake = std::clamp(float(g_inputs.brake) / 255.0f, 0.0f, 1.0f);
     c.wall_sound = (sounds & 2) != 0;
+    // (the push the road's edges give the car this frame: fn_0002F378, its four corners against them)
+    constexpr uint32_t WALL_PUSH_X = 0x2242FC, WALL_PUSH_Z = 0x224310;
+    c.wall_px = rdf(WALL_PUSH_X), c.wall_pz = rdf(WALL_PUSH_Z);
     // Another car hitting the player's. The cars in view (0x225A30, the OGS telemetry's list:
     // position +0, velocity +0x0C / +0x14) near the player's are followed frame by frame, and a
     // hit is the frame the game's collision pushes the two apart: their closing speed (along the

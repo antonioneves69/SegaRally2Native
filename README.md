@@ -108,8 +108,6 @@ Running slow? In OPTIONS, try these in order:
 - **GRAPHICS > RAY TRACING: OFF**, a big one.
 - **DISPLAY > MAX FPS** lower, or **RENDER SCALE** under 100%.
 
-Each game frame's scene is prepared on two threads (and on a few more in thick snow). On a CPU with few cores, `set SR2_PREP_ONE=1` prepares it on one, as before.
-
 ## Telemetry and sync to monitor
 
 Feedback welcome in the issues.

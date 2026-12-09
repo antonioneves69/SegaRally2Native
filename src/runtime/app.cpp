@@ -110,7 +110,8 @@ struct DisplayClock {
 // method (frames dated when the game finished them and placed at the moment
 // the image is recorded, no delay for late frames)
 static const bool g_pacing_log = getenv("LW_PACING") != nullptr;
-static std::atomic<float> g_build_ms{0}, g_build_worst_ms{0};   // building the 3D scenes (out/slow.log)
+static std::atomic<float> g_build_ms{0}, g_build_worst_ms{0};   // building the 3D scenes, both halves (out/slow.log)
+static std::atomic<float> g_build_front_ms{0}, g_build_back_ms{0};   // ... and each half, on its own thread
 static int g_tex_rows_second = 0;   // texture RAM rows uploaded this second (out/slow.log)
 
 // Debugging aid: LW_FRAMELOG=path writes one line per present to that file
@@ -1220,7 +1221,8 @@ int main(int argc, char** argv) {
                 double took = qpc_seconds() - h.from;
                 prep_us += uint64_t((h.front_ms + back_ms) * 1000);
                 prep_frames++;
-                g_build_ms = float(std::max(h.front_ms, back_ms));
+                g_build_ms = float(h.front_ms + back_ms);
+                g_build_front_ms = float(h.front_ms), g_build_back_ms = float(back_ms);
                 if (g_build_ms > g_build_worst_ms) g_build_worst_ms = g_build_ms.load();
                 // SR2_SCENE_HASH=1 (debugging aid): each scene's fingerprint (without the dust) and the
                 // frame it was paired with, to compare the two threads' scenes with SR2_PREP_ONE=1's
@@ -2283,9 +2285,10 @@ int main(int argc, char** argv) {
                     // make the next second slow too)
                     std::string slow_text;
                     char line[512];
-                    snprintf(line, sizeof line, "frame %llu: game %.1f fps, %d presents, worst gap %.0f ms, build %.1f ms (worst %.1f), %zu polygons\n",
+                    snprintf(line, sizeof line, "frame %llu: game %.1f fps, %d presents, worst gap %.0f ms, build %.1f ms (front %.1f + back %.1f; worst %.1f), %zu polygons\n",
                             (unsigned long long)built->frame, game_fps, second_presents, worst_gap * 1000,
-                            g_build_ms.load(), g_build_worst_ms.exchange(0), scene ? scene->polygons : size_t(0));
+                            g_build_ms.load(), g_build_front_ms.load(), g_build_back_ms.load(), g_build_worst_ms.exchange(0),
+                            scene ? scene->polygons : size_t(0));
                     slow_text += line;
                     std::string gpu = renderer.worst_gpu_frame();
                     if (!gpu.empty()) slow_text += "    " + gpu + "; texture rows uploaded " + std::to_string(g_tex_rows_second) + "\n";

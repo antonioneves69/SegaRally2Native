@@ -255,6 +255,7 @@ void R3DSceneBuilder::build_front(const R3DFrameState& state, R3DScene& out, Par
     part.keys.swap(keys_);
     part.back_keys.swap(back_keys_);
     part.instances.swap(viewport_instances_);
+    part.texture_ram = texture_ram_;
     part.ms[0] = ms(t0, t1), part.ms[1] = ms(t1, t2), part.ms[2] = ms(t2, t3), part.ms[3] = ms(t3, t4) + ms(t4, t4a);
 }
 
@@ -271,7 +272,7 @@ void R3DSceneBuilder::build_back(R3DScene& out, Part& part) {
     if (!no_smooth) smooth_car_normals(out);
     auto t4c = clock::now();
     if (!no_sync) sync_car_layers(out);
-    r3d_sr2_dust(out, link_instances_, texture_ram_);   // adds vertices: after the pairing
+    r3d_sr2_dust(out, link_instances_, part.texture_ram);   // adds vertices: after the pairing
     auto t5 = clock::now();
     for (int k = 0; k < 4; k++) stage_ms_[k] = part.ms[k];
     stage_ms_[4] = ms(t4, t4b), stage_ms_[5] = ms(t4b, t4c), stage_ms_[6] = ms(t4c, t5);
@@ -1635,6 +1636,23 @@ void R3DSceneBuilder::CellTable::reset(size_t n) {
 }
 
 void R3DSceneBuilder::CellTable::insert(uint64_t key) {
+    // Past half full, twice the room, every key moved over with its number: an
+    // open table with no free slot left never ends a search (a glow adds up to 27
+    // cells, and glows spread apart fill a table made for 2 a glow)
+    if (size_t(count + 1) * 2 > ids.size()) {
+        std::vector<uint64_t> old_keys = std::move(keys);
+        std::vector<uint32_t> old_ids = std::move(ids);
+        const size_t size = std::max<size_t>(1024, old_ids.size() * 2);
+        keys.assign(size, 0);
+        ids.assign(size, EMPTY);
+        mask = uint32_t(size - 1);
+        for (size_t i = 0; i < old_ids.size(); i++) {
+            if (old_ids[i] == EMPTY) continue;
+            uint32_t at = uint32_t((old_keys[i] * 0x9E3779B97F4A7C15ull) >> 32) & mask;
+            while (ids[at] != EMPTY) at = (at + 1) & mask;
+            keys[at] = old_keys[i], ids[at] = old_ids[i];
+        }
+    }
     for (uint32_t at = uint32_t((key * 0x9E3779B97F4A7C15ull) >> 32) & mask;; at = (at + 1) & mask) {
         if (ids[at] == EMPTY) {
             keys[at] = key;

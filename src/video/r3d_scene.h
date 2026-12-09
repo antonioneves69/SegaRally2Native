@@ -154,6 +154,9 @@ public:
         std::vector<uint64_t> keys, back_keys;
         std::vector<std::vector<R3DInstance>> instances;
         float ms[4] = {};   // the front's stages
+        // the texture RAM as the front half had it: set_texture_pack runs on the
+        // front's thread while the back half reads it on the other
+        R3DTextureRam* texture_ram = nullptr;
     };
     void build_front(const R3DFrameState& state, R3DScene& out, Part& part);
     void build_back(R3DScene& out, Part& part);
@@ -290,7 +293,7 @@ private:
         std::vector<uint32_t> ids;   // EMPTY: free slot
         uint32_t mask = 0, count = 0;
         void reset(size_t n);            // empty, with room for `n` keys
-        void insert(uint64_t key);       // numbered 0, 1... as first inserted
+        void insert(uint64_t key);       // numbered 0, 1... as first inserted (grows past half full)
         uint32_t find(uint64_t key) const;   // its number, EMPTY if absent
     };
     CellTable glow_cells_;

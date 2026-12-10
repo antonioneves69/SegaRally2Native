@@ -390,9 +390,9 @@ static int scene_bench(const char* path, R3DSceneBuilder& builder, TexturePack* 
                   st[1], st[2], st[3], st[4], st[5], st[6], sl.front_ms, back_ms, sl.scene.polygons);
         const float* lm = builder.link_ms();
         const uint32_t* lc = builder.link_counts();
-        frame_log("K %llu copies %.2f inst %.2f verts %.2f glows %.2f backs %.2f grid %.2f keep %.2f  groups %u pairs %u verts %u backs %u glows %u differ %u rings %u\n",
+        frame_log("K %llu copies %.2f inst %.2f verts %.2f glows %.2f backs %.2f grid %.2f keep %.2f  groups %u pairs %u verts %u backs %u glows %u rings %u\n",
                   (unsigned long long)sl.state->frame, lm[0], lm[1], lm[2], lm[3], lm[4], lm[5], lm[6], lc[0], lc[1], lc[2], lc[3], lc[4],
-                  builder.glow_check_differ(), builder.glow_rings());
+                  builder.glow_rings());
         if (hash_on) {
             frame_log("H %llu %llu %016llx\n", (unsigned long long)sl.state->frame, (unsigned long long)hashed_before,
                       (unsigned long long)scene_fingerprint(sl.scene));
@@ -1241,8 +1241,8 @@ int main(int argc, char** argv) {
                 {   // the stage "pair" in parts (r3d_scene.h link_ms)
                     const float* lm = builder.link_ms();
                     const uint32_t* lc = builder.link_counts();
-                    frame_log("K %llu copies %.2f inst %.2f verts %.2f glows %.2f backs %.2f grid %.2f keep %.2f  groups %u pairs %u verts %u backs %u glows %u differ %u rings %u\n",
-                              (unsigned long long)h.p->state->frame, lm[0], lm[1], lm[2], lm[3], lm[4], lm[5], lm[6], lc[0], lc[1], lc[2], lc[3], lc[4], builder.glow_check_differ(), builder.glow_rings());
+                    frame_log("K %llu copies %.2f inst %.2f verts %.2f glows %.2f backs %.2f grid %.2f keep %.2f  groups %u pairs %u verts %u backs %u glows %u rings %u\n",
+                              (unsigned long long)h.p->state->frame, lm[0], lm[1], lm[2], lm[3], lm[4], lm[5], lm[6], lc[0], lc[1], lc[2], lc[3], lc[4], builder.glow_rings());
                 }
             }
             std::lock_guard<std::mutex> lock(ready_mutex);

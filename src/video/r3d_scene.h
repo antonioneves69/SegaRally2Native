@@ -171,7 +171,6 @@ public:
     // and its counts: copy groups, copy pairs weighed, vertices, back faces, glows
     const float* link_ms() const { return link_ms_; }
     const uint32_t* link_counts() const { return link_counts_; }
-    uint32_t glow_check_differ() const { return glow_check_differ_; }
     uint32_t glow_rings() const { return glow_rings_; }
     // The game's horizontal field of view was widened by this much for
     // full-width viewports (widescreen culling): taken back out of their projection
@@ -309,7 +308,6 @@ private:
     std::vector<const R3DVertex*> glow_nears_;   // each glow's nearest scenery corner, this frame
     std::vector<uint64_t> glow_around_;          // ... and the 27 cells round it
     uint32_t glow_rings_ = 0;          // glows searched in the middle grid too
-    uint32_t glow_check_differ_ = 0;   // SR2_GLOW_CHECK: glows whose nearest corner differs from the old search's (SR2_BACK_CHECK: back corners placed differently)
     KeyIndex back_front_, back_near_;                    // link_previous: the world's corners facing the camera, by place and by 5 cm cell
     std::vector<uint64_t> prev_keys_;                    // the previous frame's vertex keys
     std::vector<std::array<float, 3>> prev_positions_;   // the previous frame's vertices

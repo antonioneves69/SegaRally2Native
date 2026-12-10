@@ -73,7 +73,6 @@ The picture is the same either way; to check a change keeps it so:
    `SR2_SCENE_BENCH=out/drive.scn SR2_SCENE_HASH=1 LW_FRAMELOG=out/bench.log`
    prints the time of each stage (`SR2_SCENE_BENCH_ONE=1`: on one thread);
    the game does not run.
-3. Identical H lines in the two frame logs mean identical scenes.
-   `SR2_GLOW_CHECK=1` and `SR2_BACK_CHECK=1` compare the glow search and the
-   back faces with the old ones every frame (the differences go to the K
-   lines).
+3. Identical H lines in the two frame logs mean identical scenes. The K
+   lines time the stage "pair" in parts (glows, back faces...) and count
+   the glows searched in the middle grid too (`rings`).

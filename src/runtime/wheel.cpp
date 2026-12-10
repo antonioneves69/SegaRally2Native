@@ -1429,9 +1429,7 @@ std::vector<WheelRow> wheel_rows() {
         } else if (k == SET_MODE) {
             row.value = !c.ffb_enhanced ? "ARCADE" : c.ffb_plus ? "ENHANCED PLUS" : "ENHANCED";
             row.hint = c.ffb_enhanced && c.ffb_plus
-                           ? "ENHANCED and, from each wheel's suspension and the ground under it: the pull of a side slope, "
-                             "the steering heavier into a dip and lighter over a crest, and a bump under one front wheel "
-                             "kicking the wheel to its side"
+                           ? "ENHANCED, and from each wheel: side slopes, dips and crests, bumps under one front wheel"
                        : c.ffb_enhanced
                            ? "The force worked out from the car: the tyres pull the wheel where the car goes (counter-steer "
                              "in a slide), each wheel's surface, bumps, wheels locking or spinning, impacts and landings"
@@ -1439,7 +1437,7 @@ std::vector<WheelRow> wheel_rows() {
         } else if (k == SET_SAT || k == SET_ROAD || k == SET_IMPACTS || k == SET_DAMPER) {
             float v = k == SET_SAT ? c.ffb_sat : k == SET_ROAD ? c.ffb_road : k == SET_IMPACTS ? c.ffb_impacts : c.ffb_damper;
             row.value = !c.ffb_enhanced ? "ARCADE MODE" : v > 0 ? std::to_string(int(std::lround(v * 100))) + "%" : "OFF";
-            row.fill = c.ffb_enhanced ? v : 0.0f;
+            row.fill = c.ffb_enhanced ? v : -1.0f;   // no bar while the mode is off (the value column is narrow)
             row.hint = k == SET_SAT      ? "The tyres' pull: heavy in the bends, light when the front lets go or the car is in the air, "
                                            "and into the counter-steer in a slide. ENHANCED only"
                        : k == SET_ROAD   ? "Each wheel's surface (gravel, mud, snow, the planks), the tug of the side on the loose, "
@@ -1450,7 +1448,7 @@ std::vector<WheelRow> wheel_rows() {
             const bool plus = c.ffb_enhanced && c.ffb_plus;
             float v = k == SET_PSLOPE ? c.ffb_plus_slope : k == SET_PLOAD ? c.ffb_plus_load : c.ffb_plus_kicks;
             row.value = !plus ? "PLUS ONLY" : v > 0 ? std::to_string(int(std::lround(v * 100))) + "%" : "OFF";
-            row.fill = plus ? v : 0.0f;
+            row.fill = plus ? v : -1.0f;
             row.hint = k == SET_PSLOPE  ? "On a side slope, the wheel drifts to the low side. ENHANCED PLUS only"
                        : k == SET_PLOAD ? "The steering heavier into a dip, lighter over a crest. ENHANCED PLUS only"
                                         : "A bump under one front wheel kicks the wheel to its side. ENHANCED PLUS only";

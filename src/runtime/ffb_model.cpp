@@ -513,7 +513,7 @@ bool ffb_model_frame(const FfbTuning& t, FfbOut& out, unsigned long long frame_n
         if (g_model_fresh) for (Near& n : near) n = Near{};
         Near next[16];
         int n_next = 0;
-        float near_d = 1e9f, near_across = 0, near_closing = 0;   // the nearest car, should the sound come with no candidate
+        float near_d = 1e9f, near_closing = 0;   // the nearest car, should the sound come with no candidate
         const float px = rdf(car), py = rdf(car + 4), pz = rdf(car + 8);
         const float pvx = rdf(car + 0x0C) * HZ, pvz = rdf(car + 0x14) * HZ;
         const float ch = std::cos(c.heading), sh = std::sin(c.heading);
@@ -528,7 +528,7 @@ bool ffb_model_frame(const FfbTuning& t, FfbOut& out, unsigned long long frame_n
             const float d = std::max(0.3f, std::sqrt(rx * rx + rz * rz));
             const float rvx = rdf(r + 0x0C) * HZ - pvx, rvz = rdf(r + 0x14) * HZ - pvz;
             const float closing = -(rx * rvx + rz * rvz) / d;
-            if (d < near_d) near_d = d, near_across = across, near_closing = closing;
+            if (d < near_d) near_d = d, near_closing = closing;
             // (and, should the velocities not show the bump, coming inside a box the size of the
             // contacts seen: 3.2-3.4 along nose to tail, 1.2-2.0 across)
             Near now{r, closing, 0, std::fabs(across) < 2.1f && std::fabs(along) < 3.5f};
